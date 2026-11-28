@@ -65,6 +65,15 @@ if (-not [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
     throw 'Cannot resolve the system Program Files or ProgramData directory.'
 }
 
+# Known-folder copies of what the shortcuts and relaunches need, so an inherited
+# environment variable cannot point them somewhere else.  GetFolderPath is also
+# what keeps a 32-bit PowerShell out of the x86 Program Files tree.
+$ProgramData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+$PublicDesktop = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonDesktopDirectory)
+# Absolute System32 path (not PATH, not the host shell's $PSHOME): an elevated
+# relaunch must not resolve through an inherited environment.
+$PowerShellExe = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
 $repo = 'daika7ana/sigil-dns'
 $serviceName = 'sigildns'
 
@@ -430,12 +439,12 @@ function Install-SigilDns {
     Invoke-Cli -Exe $targetExe -CliArgs @('service', 'start')
 
     if ($guiInstalled) {
-        $shortcut = Join-Path (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs') 'Sigil DNS.lnk'
+        $shortcut = Join-Path (Join-Path $ProgramData 'Microsoft\Windows\Start Menu\Programs') 'Sigil DNS.lnk'
         New-GuiShortcut -Path $shortcut -Target $guiExe
         Write-Host "Created Start Menu shortcut: $shortcut"
 
         if ($DesktopShortcut) {
-            $desktop = Join-Path (Join-Path $env:PUBLIC 'Desktop') 'Sigil DNS.lnk'
+            $desktop = Join-Path $PublicDesktop 'Sigil DNS.lnk'
             New-GuiShortcut -Path $desktop -Target $guiExe
             Write-Host "Created Desktop shortcut: $desktop"
         }
@@ -447,7 +456,7 @@ function Install-SigilDns {
         try {
             $uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SigilDNS'
             $icon = if ($guiInstalled) { $guiExe } else { $targetExe }
-            $uninstallString = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' +
+            $uninstallString = '"' + $PowerShellExe + '" -NoProfile -ExecutionPolicy Bypass -File "' +
                 (Join-Path $InstallDir 'install.ps1') + '" -Uninstall -Quiet'
             New-Item -Path $uninstallKey -Force | Out-Null
             Set-ItemProperty -Path $uninstallKey -Name DisplayName -Value 'Sigil DNS'
@@ -567,8 +576,8 @@ function Uninstall-SigilDns {
 
     # Remove the GUI shortcuts (Start Menu + Desktop).
     foreach ($shortcut in @(
-        (Join-Path (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs') 'Sigil DNS.lnk'),
-        (Join-Path (Join-Path $env:PUBLIC 'Desktop') 'Sigil DNS.lnk')
+        (Join-Path (Join-Path $ProgramData 'Microsoft\Windows\Start Menu\Programs') 'Sigil DNS.lnk'),
+        (Join-Path $PublicDesktop 'Sigil DNS.lnk')
     )) {
         if (Test-Path -LiteralPath $shortcut) {
             Remove-Item -Force -LiteralPath $shortcut
@@ -669,10 +678,10 @@ if (-not $isAdmin) {
         try {
             if ($Quiet) {
                 # Unattended: wait so the caller sees the real exit code.
-                $proc = Start-Process powershell.exe -Verb RunAs -PassThru -Wait -ArgumentList $relaunch
+                $proc = Start-Process $PowerShellExe -Verb RunAs -PassThru -Wait -ArgumentList $relaunch
             }
             else {
-                Start-Process powershell.exe -Verb RunAs -ArgumentList $relaunch
+                Start-Process $PowerShellExe -Verb RunAs -ArgumentList $relaunch
             }
         }
         catch {
@@ -727,7 +736,7 @@ $pause
 
         Write-Host 'Requesting administrator rights (UAC)...'
         try {
-            $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -PassThru -Wait `
+            $proc = Start-Process -FilePath $PowerShellExe -Verb RunAs -PassThru -Wait `
                 -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$launcher`"")
         }
         catch {

@@ -72,7 +72,7 @@ const (
 	liveStopped
 	// liveUnavailable: the SCM query, dial, or identity check failed, so no
 	// data is shown and the config is not read.
-	liveUnavailable
+	liveUnavailable //lint:ignore U1000 only the Windows source reports it
 )
 
 // statusSource reads the sanitized status.  The real source speaks the status

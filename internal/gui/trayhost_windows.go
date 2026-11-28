@@ -530,6 +530,9 @@ func startTrayHost() error {
 		if err := cmd.Start(); err != nil {
 			return err
 		}
+		// The host outlives this process; release the handle (the failure path
+		// below still kills it before this runs).
+		defer func() { _ = cmd.Process.Release() }()
 	}
 
 	for time.Now().Before(deadline) {

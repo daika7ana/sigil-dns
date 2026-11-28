@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,10 +37,9 @@ func TestDownloadUpdateWritesZoneIdentifier(t *testing.T) {
 	home := t.TempDir()
 	useTempDownloads(t, home)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "PK")
 	}))
-	defer srv.Close()
 
 	asset := releaseAsset{Name: "sigildns_v1.2.3_windows_amd64.zip", URL: srv.URL}
 	path, err := downloadUpdateDefault(context.Background(), asset, checksumServer(t, asset.Name, []byte("PK")))

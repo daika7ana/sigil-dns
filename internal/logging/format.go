@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,10 +30,12 @@ type textHandler struct {
 	mu     *sync.Mutex // serializes writes and is shared by WithAttrs/WithGroup
 	level  slog.Level
 	groups []string
-	// withAttrs is the rendered form of the attributes added by WithAttrs.  It
-	// is rendered eagerly, so a later WithGroup does not retroactively nest them
-	// — the ordering slog's own TextHandler gives.
-	withAttrs string
+	// withAttrs holds the attributes added by WithAttrs, already folded into
+	// the groups that were active at the call, so a later WithGroup does not
+	// retroactively nest them — the ordering slog's own TextHandler gives.
+	// They are rendered per record, never resolved on With(), so the redacting
+	// handler's lazy scrub does not run for records that are never emitted.
+	withAttrs []slog.Attr
 }
 
 // Enabled implements slog.Handler.
@@ -51,7 +54,9 @@ func (h *textHandler) Handle(_ context.Context, r slog.Record) (err error) {
 		b.WriteByte(' ')
 		b.WriteString(msg)
 	}
-	b.WriteString(h.withAttrs)
+	for _, a := range h.withAttrs {
+		appendAttr(&b, nil, a)
+	}
 	r.Attrs(func(a slog.Attr) bool {
 		appendAttr(&b, h.groups, a)
 
@@ -73,15 +78,15 @@ func (h *textHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		return h
 	}
 
-	var b strings.Builder
-	b.WriteString(h.withAttrs)
+	with := make([]slog.Attr, 0, len(h.withAttrs)+len(attrs))
+	with = append(with, h.withAttrs...)
 	for _, a := range attrs {
-		appendAttr(&b, h.groups, a)
+		with = append(with, nestAttr(h.groups, a))
 	}
 
 	return &textHandler{
 		w: h.w, mu: h.mu, level: h.level, groups: h.groups,
-		withAttrs: b.String(),
+		withAttrs: with,
 	}
 }
 
@@ -93,8 +98,18 @@ func (h *textHandler) WithGroup(name string) slog.Handler {
 
 	return &textHandler{
 		w: h.w, mu: h.mu, level: h.level, withAttrs: h.withAttrs,
-		groups: append(append([]string{}, h.groups...), name),
+		groups: slices.Clip(append(append([]string{}, h.groups...), name)),
 	}
+}
+
+// nestAttr folds the handler's groups into a captured WithAttrs value, so a
+// later WithGroup cannot retroactively nest it.
+func nestAttr(groups []string, a slog.Attr) slog.Attr {
+	for i := len(groups) - 1; i >= 0; i-- {
+		a = slog.Attr{Key: groups[i], Value: slog.GroupValue(a)}
+	}
+
+	return a
 }
 
 // oneLine keeps a message on one line and free of terminal escapes, which the

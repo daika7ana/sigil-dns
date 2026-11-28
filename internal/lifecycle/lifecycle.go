@@ -635,7 +635,7 @@ func (l *Lifecycle) RefreshLists(ctx context.Context) (err error) {
 
 	// The lists are already live; a failed ipconfig must not report the
 	// refresh as failed (Enable treats the same failure as a warning).
-	l.flush(ctx)
+	l.flushDNS(ctx)
 
 	return nil
 }
@@ -667,7 +667,7 @@ func (l *Lifecycle) PauseFiltering(ctx context.Context) (err error) {
 
 	res.PauseFiltering(l.pauseDuration)
 	l.schedulePauseExpiry(res)
-	l.flush(ctx)
+	l.flushDNS(ctx)
 
 	return nil
 }
@@ -683,7 +683,7 @@ func (l *Lifecycle) ResumeFiltering(ctx context.Context) (err error) {
 
 	l.stopPauseTimer()
 	res.ResumeFiltering()
-	l.flush(ctx)
+	l.flushDNS(ctx)
 
 	return nil
 }

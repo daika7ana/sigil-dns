@@ -9,8 +9,6 @@ import (
 	"unicode/utf16"
 )
 
-const autostartTaskName = "SigilDNS"
-
 // autostartTaskTemplate is the logon task: Task Scheduler's "at log on of
 // specific user", which the schtasks flags cannot express, with this user as
 // the principal and InteractiveToken so the task runs only in that user's

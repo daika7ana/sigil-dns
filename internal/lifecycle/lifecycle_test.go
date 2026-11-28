@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -739,8 +740,13 @@ func TestPauseFilteringExpiryFlushes(t *testing.T) {
 	ctx := context.Background()
 
 	flushes := make(chan struct{}, 8)
+	// The expiry flush runs on the timer goroutine and can overlap the
+	// PauseFiltering flush, so the shared event log needs a lock.
+	var mu sync.Mutex
 	env.lc.flushDNS = func(context.Context) {
+		mu.Lock()
 		*env.events = append(*env.events, "flush")
+		mu.Unlock()
 		flushes <- struct{}{}
 	}
 
@@ -754,8 +760,14 @@ func TestPauseFilteringExpiryFlushes(t *testing.T) {
 		t.Fatalf("PauseFiltering: %v", err)
 	}
 
-	// PauseFiltering flushes through l.flush; only the expiry path uses the
-	// injected flushDNS, so the next signal is the automatic expiry flush.
+	// PauseFiltering flushes through the injected hook, so take that signal
+	// first; the expiry path then flushes again.
+	select {
+	case <-flushes:
+	case <-time.After(2 * time.Second):
+		t.Fatal("PauseFiltering did not flush the caches")
+	}
+
 	select {
 	case <-flushes:
 	case <-time.After(2 * time.Second):
@@ -769,8 +781,11 @@ func TestPauseFilteringExpiryFlushes(t *testing.T) {
 	if res.resumes != 1 {
 		t.Fatalf("resumes = %d, want 1 after automatic expiry", res.resumes)
 	}
-	if n := countEvents(*env.events, "flush"); n != 2 {
-		t.Fatalf("flush count = %d, want 2 (enable, expiry)", n)
+	mu.Lock()
+	n := countEvents(*env.events, "flush")
+	mu.Unlock()
+	if n != 3 {
+		t.Fatalf("flush count = %d, want 3 (enable, pause, expiry)", n)
 	}
 }
 
@@ -795,10 +810,13 @@ func TestPauseFilteringEarlyResumeCancelsExpiry(t *testing.T) {
 	if err := env.lc.PauseFiltering(ctx); err != nil {
 		t.Fatalf("PauseFiltering: %v", err)
 	}
+	<-flushes // pause flush
 
 	if err := env.lc.ResumeFiltering(ctx); err != nil {
 		t.Fatalf("ResumeFiltering: %v", err)
 	}
+
+	<-flushes // early resume flush
 
 	select {
 	case <-flushes:
@@ -812,6 +830,9 @@ func TestPauseFilteringEarlyResumeCancelsExpiry(t *testing.T) {
 	}
 	if res.resumes != 1 {
 		t.Fatalf("resumes = %d, want 1", res.resumes)
+	}
+	if n := countEvents(*env.events, "flush"); n != 3 {
+		t.Fatalf("flush count = %d, want 3 (enable, pause, resume)", n)
 	}
 }
 

@@ -664,14 +664,15 @@ func uninstallService(ctx context.Context) (res Result) {
 // than importing the GUI package; failures are ignored because uninstall has
 // already succeeded.
 func deleteLogonTask() {
-	// Absolute path: this runs elevated, and a bare name would resolve through
-	// the current directory first, which may be user-writable.
-	systemRoot := os.Getenv("SystemRoot")
-	if systemRoot == "" {
-		systemRoot = `C:\Windows`
+	// Absolute path from the system API: this runs elevated, and a bare name
+	// would resolve through the current directory first, which may be
+	// user-writable.
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return
 	}
 
-	cmd := exec.Command(filepath.Join(systemRoot, "System32", "schtasks.exe"),
+	cmd := exec.Command(filepath.Join(dir, "schtasks.exe"),
 		"/Delete", "/TN", "SigilDNS", "/F")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	_ = cmd.Run()
@@ -916,11 +917,13 @@ func waitForExit(ctx context.Context, h windows.Handle) (err error) {
 	}
 }
 
-// stagingDir is the per-user staging directory for request/result files.
+// stagingDir is the per-user staging directory for request/result files.  It is
+// the elevated helper's containment boundary, so it comes from the KnownFolder
+// API, never %LOCALAPPDATA%: an inherited environment must not steer the check.
 func stagingDir() (dir string, err error) {
-	base := os.Getenv("LOCALAPPDATA")
-	if base == "" {
-		return "", errors.New("LOCALAPPDATA is not set")
+	base, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
+	if err != nil || base == "" {
+		return "", errors.New("cannot resolve the LocalAppData folder")
 	}
 
 	return filepath.Join(base, "SigilDNS", "staging"), nil

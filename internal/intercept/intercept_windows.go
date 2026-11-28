@@ -11,9 +11,12 @@ import (
 	"log/slog"
 	"net"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 // New returns the Windows NRPT controller.
@@ -238,9 +241,26 @@ func ProbeNRPT(ctx context.Context) (st NRPTState, err error) {
 	return parseNRPTProbe(out)
 }
 
+// powershellPath is the system Windows PowerShell host.  It comes from
+// GetSystemDirectory, not PATH: an inherited environment must not steer the
+// service or the elevated helper to a different executable.
+func powershellPath() (string, error) {
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(dir, "WindowsPowerShell", "v1.0", "powershell.exe"), nil
+}
+
 // runPS runs a PowerShell command and returns its stdout.
 func runPS(ctx context.Context, script string) (out string, err error) {
-	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	ps, err := powershellPath()
+	if err != nil {
+		return "", fmt.Errorf("locating powershell: %w", err)
+	}
+
+	cmd := exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-Command", script)
 	// Keep a console-less GUI/--apply process from flashing a console window.
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	var stdout, stderr bytes.Buffer

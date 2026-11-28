@@ -8,12 +8,18 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/daika7ana/sigil-dns/internal/config"
 )
+
+// autostartTaskName is the task's name in the root folder.
+const autostartTaskName = "SigilDNS"
 
 // setStartWithWindows registers or removes the per-user logon task.  The GUI is
 // always elevated, so creating the task does not prompt; the XML's principal is
@@ -103,10 +109,17 @@ func deleteAutostartTask() error {
 }
 
 func runSchtasks(args []string) error {
+	// schtasks comes from GetSystemDirectory, not PATH or the current
+	// directory: this runs in the elevated GUI.
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return fmt.Errorf("locating schtasks: %w", err)
+	}
+
 	// Bound the RPC so a wedged Task Scheduler cannot hang startup or a settings click.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "schtasks", args...)
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, "schtasks.exe"), args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("schtasks %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))

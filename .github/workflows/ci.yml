@@ -54,6 +54,11 @@ jobs:
       - name: staticcheck
         if: runner.os == 'Linux'
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      # internal/gui only exists behind the tag, so the plain pass never looks
+      # at it.
+      - name: staticcheck (gui)
+        if: runner.os == 'Linux'
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags gui ./...
       - run: go test -timeout 120s ./...
       - name: Race detector
         if: runner.os == 'Linux'

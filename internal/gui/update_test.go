@@ -630,13 +630,12 @@ func TestDownloadUpdateSavesUnderDownloads(t *testing.T) {
 
 	payload := []byte("PK zip bytes")
 	name := "sigildns_v1.2.3_windows_amd64.zip"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if ua := r.Header.Get("User-Agent"); !strings.HasPrefix(ua, "SigilDNS/") {
 			t.Errorf("User-Agent = %q, want SigilDNS/<version>", ua)
 		}
 		_, _ = w.Write(payload)
 	}))
-	defer srv.Close()
 
 	asset := releaseAsset{
 		Name: name,
@@ -667,10 +666,9 @@ func TestDownloadUpdateSavesUnderDownloads(t *testing.T) {
 // TestDownloadUpdateSanitisesName proves hostile asset names stay inside the
 // chosen folder under the fallback name.
 func TestDownloadUpdateSanitisesName(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "PK")
 	}))
-	defer srv.Close()
 
 	for _, name := range []string{"../../evil.zip", `..\evil.zip`, "notes.txt"} {
 		t.Run(name, func(t *testing.T) {
@@ -709,12 +707,11 @@ func TestDownloadUpdateRejectsOversize(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	useTempDownloads(t, home)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush() // force chunked: no Content-Length to pre-check
 		_, _ = w.Write(bytes.Repeat([]byte("x"), 17))
 	}))
-	defer srv.Close()
 
 	name := "sigildns_v1.2.3_windows_amd64.zip"
 	_, err := downloadUpdateDefault(context.Background(), releaseAsset{
@@ -736,8 +733,7 @@ func TestDownloadUpdateRejectsBadStatus(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	useTempDownloads(t, home)
 
-	srv := httptest.NewServer(http.NotFoundHandler())
-	defer srv.Close()
+	srv := tlsServer(t, http.NotFoundHandler())
 
 	name := "sigildns_v1.2.3_windows_amd64.zip"
 	_, err := downloadUpdateDefault(context.Background(), releaseAsset{
@@ -768,10 +764,9 @@ func TestDownloadUpdateFallsBackToTemp(t *testing.T) {
 	}
 	useTempDownloads(t, homeFile)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "PK")
 	}))
-	defer srv.Close()
 
 	asset := releaseAsset{Name: "sigildns_v1.2.3_windows_amd64.zip", URL: srv.URL}
 	path, err := downloadUpdateDefault(context.Background(), asset, checksumServer(t, asset.Name, []byte("PK")))
@@ -792,7 +787,7 @@ func TestFetchLatestReleaseDefault(t *testing.T) {
 	defer func() { updateAPIURL = orig }()
 
 	var gotPath, gotUA, gotAccept string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotUA = r.Header.Get("User-Agent")
 		gotAccept = r.Header.Get("Accept")
@@ -800,7 +795,6 @@ func TestFetchLatestReleaseDefault(t *testing.T) {
 			`"assets":[{"name":"sigildns_v1.2.4_windows_amd64.zip",`+
 			`"browser_download_url":"https://example.test/a.zip","size":42}]}`)
 	}))
-	defer srv.Close()
 
 	updateAPIURL = srv.URL + "/repos/daika7ana/sigil-dns/releases/latest"
 	rel, err := fetchLatestReleaseDefault(context.Background())
@@ -825,11 +819,36 @@ func TestFetchLatestReleaseDefault(t *testing.T) {
 		t.Errorf("assets = %+v", rel.Assets)
 	}
 
-	bad := httptest.NewServer(http.NotFoundHandler())
-	defer bad.Close()
+	bad := tlsServer(t, http.NotFoundHandler())
 	updateAPIURL = bad.URL
 	if _, err := fetchLatestReleaseDefault(context.Background()); err == nil {
 		t.Error("a non-200 response did not fail")
+	}
+}
+
+// TestUpdateRequestRefusesPlainHTTP proves the checker never fetches a plain
+// HTTP URL: the checksum manifest is the only thing that makes a download
+// trustworthy.
+func TestUpdateRequestRefusesPlainHTTP(t *testing.T) {
+	if _, err := newUpdateRequest(context.Background(), "http://example.test/a.zip", ""); err == nil {
+		t.Fatal("plain-HTTP update URL was accepted")
+	}
+}
+
+// TestUpdateRequestRefusesHTTPSDowngrade proves a redirect to plain HTTP is
+// refused instead of followed.
+func TestUpdateRequestRefusesHTTPSDowngrade(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("plain-HTTP redirect target was fetched")
+	}))
+	t.Cleanup(plain.Close)
+
+	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/sums", http.StatusFound)
+	}))
+
+	if _, err := newUpdateRequest(context.Background(), srv.URL+"/sums", ""); err == nil {
+		t.Fatal("HTTPS-to-HTTP redirect was followed")
 	}
 }
 
@@ -856,10 +875,9 @@ func TestDownloadUpdateIgnoresPreparedPartName(t *testing.T) {
 	}
 
 	payload := []byte("PK zip bytes")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(payload)
 	}))
-	defer srv.Close()
 	asset.URL = srv.URL
 
 	path, err := downloadUpdateDefault(context.Background(), asset, checksumServer(t, asset.Name, payload))
@@ -903,18 +921,16 @@ func TestDownloadUpdateChecksum(t *testing.T) {
 			t.Setenv("USERPROFILE", home)
 			useTempDownloads(t, home)
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = w.Write(payload)
 			}))
-			t.Cleanup(srv.Close)
 
 			sums := releaseAsset{}
 			if tc.withSums {
 				body := tc.manifest
-				sumsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sumsSrv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					_, _ = io.WriteString(w, body)
 				}))
-				t.Cleanup(sumsSrv.Close)
 				sums = releaseAsset{Name: checksumAssetName, URL: sumsSrv.URL}
 			}
 
@@ -952,12 +968,27 @@ func checksumServer(t *testing.T, name string, payload []byte) releaseAsset {
 
 	sum := sha256.Sum256(payload)
 	body := hex.EncodeToString(sum[:]) + "  " + name + "\n"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, body)
 	}))
-	t.Cleanup(srv.Close)
 
 	return releaseAsset{Name: checksumAssetName, URL: srv.URL}
+}
+
+// tlsServer starts an HTTPS test server and points the update client at it
+// through the production redirect policy: the checker refuses plain HTTP and a
+// downgrade redirect, so the stubs must speak TLS.
+func tlsServer(t *testing.T, h http.Handler) *httptest.Server {
+	t.Helper()
+
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+
+	orig := updateHTTPClient
+	updateHTTPClient = &http.Client{Transport: srv.Client().Transport, CheckRedirect: checkUpdateRedirect}
+	t.Cleanup(func() { updateHTTPClient = orig })
+
+	return srv
 }
 
 // useTempDownloads points the download folder at a test temp home, so the

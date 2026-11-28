@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- PowerShell, ipconfig and schtasks are now resolved through the system directory in the service, the elevated helper and the GUI, and the helper's staging directory comes from the KnownFolder API, so an inherited `PATH`, `SystemRoot` or `LOCALAPPDATA` can no longer steer an elevated process to a different executable or containment folder.
+- The updater refuses a plain-`http://` release URL and any redirect that leaves HTTPS, so the checksum manifest that makes a download trustworthy cannot be fetched over a downgraded connection.
+
 ### Fixed
+- Drift re-apply and drift disable now log through the service's redacting logger instead of `slog.Default()`.
+- The tray host no longer leaks a process handle on every launch.
+- Refresh lists, pause filtering and resume filtering now flush the DNS cache through the same injectable path as the rest of the lifecycle, so a failure is logged once and tests see the real flush.
+- Captured log attributes are rendered per emitted record instead of per `With()` call, so `dnsproxy`'s per-packet logger no longer scrubs every query when file logging is enabled.
+- `install.ps1` takes the Start Menu and Desktop locations from the KnownFolder API and launches its elevated relaunch through the full System32 PowerShell path.
 - Boot starts now wait up to 8 s for an IPv4 default route before the upstream health check, so the first upstream connection goes over IPv4 instead of pinning the IPv6 endpoint that dies while Windows settles the network; the first enable per service start pays the wait, later enables and reloads skip it.
 - Queries during the first minute after a start fail over after 3 s when `failover_after_seconds` is above 3 s, instead of stalling for the full budget while Windows settles the network.
 - Pre-shutdown now restores DNS before IPC teardown, so a wedged pipe close can no longer consume the restore budget.

@@ -130,7 +130,7 @@ func (s *system) Apply(ctx context.Context) (err error) {
 	callCtx, cancel := context.WithTimeout(ctx, interceptTimeout)
 	defer cancel()
 
-	if err = intercept.New(nil).Enable(callCtx, st.Bypass, st.NameServers); err != nil {
+	if err = intercept.New(s.logger).Enable(callCtx, st.Bypass, st.NameServers); err != nil {
 		return err
 	}
 
@@ -159,7 +159,7 @@ func (s *system) Disable(ctx context.Context) (err error) {
 	callCtx, cancel := context.WithTimeout(ctx, interceptTimeout)
 	defer cancel()
 
-	if err = intercept.New(nil).Disable(callCtx); err != nil {
+	if err = intercept.New(s.logger).Disable(callCtx); err != nil {
 		return err
 	}
 

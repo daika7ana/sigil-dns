@@ -97,6 +97,10 @@ jobs:
         if: steps.ci.outputs.green != 'true'
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
+      - name: staticcheck (gui)
+        if: steps.ci.outputs.green != 'true'
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags gui ./...
+
       - name: govulncheck
         if: steps.ci.outputs.green != 'true'
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -tags gui ./...

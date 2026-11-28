@@ -67,6 +67,23 @@ type releaseInfo struct {
 // network.
 var fetchLatestRelease = fetchLatestReleaseDefault
 
+// updateHTTPClient performs every update request.
+var updateHTTPClient = &http.Client{CheckRedirect: checkUpdateRedirect}
+
+// checkUpdateRedirect keeps a redirect on HTTPS: the checksum manifest is what
+// makes a download trustworthy, so a downgrade would let a network attacker
+// serve both the archive and its digest.
+func checkUpdateRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing update redirect to %q", req.URL.Redacted())
+	}
+
+	return nil
+}
+
 // newUpdateRequest builds a GitHub GET and rejects a non-200 response.  accept
 // is optional; every request carries the versioned User-Agent.  The caller
 // closes the body.
@@ -74,6 +91,9 @@ func newUpdateRequest(ctx context.Context, rawURL, accept string) (*http.Respons
 	u, err := validateURL(rawURL)
 	if err != nil {
 		return nil, err
+	}
+	if u.Scheme != "https" {
+		return nil, fmt.Errorf("refusing plain-HTTP update URL %q", u.Redacted())
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -85,7 +105,7 @@ func newUpdateRequest(ctx context.Context, rawURL, accept string) (*http.Respons
 		req.Header.Set("Accept", accept)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := updateHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

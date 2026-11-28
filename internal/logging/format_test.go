@@ -90,6 +90,42 @@ func TestTextHandlerEscapesControlBytes(t *testing.T) {
 	}
 }
 
+// TestTextHandlerWithAttrsResolvesLate pins the laziness contract the redacting
+// handler relies on: a captured attribute value is resolved only when a record
+// is actually emitted, not per With() call (dnsproxy builds a per-packet
+// logger).
+func TestTextHandlerWithAttrsResolvesLate(t *testing.T) {
+	var buf bytes.Buffer
+	var resolved int
+	l := slog.New(NewTextHandler(&buf, slog.LevelInfo)).With("k", countingValue{&resolved})
+
+	if resolved != 0 {
+		t.Fatalf("With() resolved the value %d times", resolved)
+	}
+
+	l.Debug("hidden")
+	if resolved != 0 {
+		t.Fatalf("dropped record resolved the value %d times", resolved)
+	}
+
+	l.Info("shown")
+	if resolved != 1 {
+		t.Fatalf("emitted record resolved the value %d times, want 1", resolved)
+	}
+	if !strings.HasSuffix(buf.String(), "][INFO] shown k=v\n") {
+		t.Fatalf("log = %q", buf.String())
+	}
+}
+
+// countingValue is a slog.LogValuer that counts its resolutions.
+type countingValue struct{ n *int }
+
+func (c countingValue) LogValue() slog.Value {
+	*c.n++
+
+	return slog.StringValue("v")
+}
+
 func TestQuoteIfNeeded(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"", `""`},
