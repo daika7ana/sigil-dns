@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.9.1] - 2026-11-28
 
 ### Security
 - PowerShell, ipconfig and schtasks are now resolved through the system directory in the service, the elevated helper and the GUI, and the helper's staging directory comes from the KnownFolder API, so an inherited `PATH`, `SystemRoot` or `LOCALAPPDATA` can no longer steer an elevated process to a different executable or containment folder.
