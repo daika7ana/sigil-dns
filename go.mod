@@ -7,7 +7,7 @@ require (
 	github.com/AdguardTeam/urlfilter v0.23.4
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/go-gui-org/go-gui v0.99.1
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
 )
