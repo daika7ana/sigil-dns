@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.2] - 2026-12-12
+
+### Security
+- Go 1.27.5 and `golang.org/x/net` v0.65.0 clear GO-2026-7052, GO-2026-7051, GO-2026-7049 and GO-2026-7038, so `govulncheck` is clean again.
+
+### Changed
+- The default DNS cache is 16 MiB instead of 64 MiB, so idle memory no longer creeps from ~10 MB toward 40-45 MB; an explicit `size_bytes` is untouched.
+- The idle tray host keeps a small heap (`GOGC=25`, 24 MiB soft limit) and polls service state every 2 s instead of re-reading the config and state on every tick.
+- Dependencies: dnsproxy v0.87.1, go-gui v0.101.0, miekg/dns v1.1.74, and the indirect updates they pull in.
+
 ## [0.9.1] - 2026-11-28
 
 ### Security
