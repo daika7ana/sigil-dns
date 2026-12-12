@@ -41,7 +41,7 @@ profiles:
 
     cache:
       enabled: true
-      size_bytes: 67108864   # 64 MiB
+      size_bytes: 16777216   # 16 MiB
 
     # Per-domain routing and blocklists (see docs/CONFIG.md).
     # Per-domain routing (dnsmasq-style).  Notes:
@@ -92,7 +92,7 @@ profiles:
   #   upstreams:
   #     - https://dns.nextdns.io/<id>
   #   bootstrap: []          # ultralow: empty on purpose
-  #   cache: { enabled: true, size_bytes: 67108864 }
+  #   cache: { enabled: true, size_bytes: 16777216 }
 
   # ---------------------------------------------------------------------------
   # Example: ControlD custom profile (requires your id).
@@ -109,4 +109,4 @@ profiles:
   #     - 76.76.10.22
   #     - "2606:1a40::22"
   #     - "2606:1a40:1::22"
-  #   cache: { enabled: true, size_bytes: 67108864 }
+  #   cache: { enabled: true, size_bytes: 16777216 }

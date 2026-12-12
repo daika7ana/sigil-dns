@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -486,4 +487,123 @@ profiles:
 	if len(sum.Profiles) != 1 || sum.Profiles[0].IDSet {
 		t.Fatalf("per-profile id_set = %+v, want one profile with false", sum.Profiles)
 	}
+}
+
+func TestConfigSummaryCacheTracksFileChanges(t *testing.T) {
+	path := writeConfigFile(t, `schema_version: 1
+profile: first
+profiles:
+  first:
+    upstreams: [https://dns.quad9.net/dns-query]
+`)
+	reloader := &fakeReloader{sum: ConfigSummary{Profile: "reloaded"}}
+	srv := NewServer(&fakeLifecycle{}, nil).SetConfigPath(path).SetReloader(reloader)
+	ctx := context.Background()
+	req := Request{Version: ProtocolVersion, Method: MethodConfigSummary}
+
+	resp := srv.Handle(ctx, Caller{Admin: false}, req)
+	if !resp.OK {
+		t.Fatalf("first config_summary: %+v", resp)
+	}
+	if !srv.summaryCached {
+		t.Fatal("summary cache was not populated on valid config")
+	}
+	var sum ConfigSummary
+	if err := json.Unmarshal(resp.Data, &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.Profile != "first" {
+		t.Fatalf("first profile = %q, want first", sum.Profile)
+	}
+
+	// Second call hits the cache and returns the same summary.
+	resp2 := srv.Handle(ctx, Caller{Admin: false}, req)
+	if !resp2.OK || string(resp2.Data) != string(resp.Data) {
+		t.Fatalf("cached response mismatch: %+v", resp2)
+	}
+
+	// Modify config.yaml (different content/size and bumped mtime).
+	time.Sleep(10 * time.Millisecond)
+	if err := os.WriteFile(path, []byte(`schema_version: 1
+profile: second
+profiles:
+  second:
+    upstreams: [https://freedns.controld.com/p0]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp3 := srv.Handle(ctx, Caller{Admin: false}, req)
+	if !resp3.OK {
+		t.Fatalf("modified config_summary: %+v", resp3)
+	}
+	var sum3 ConfigSummary
+	if err := json.Unmarshal(resp3.Data, &sum3); err != nil {
+		t.Fatal(err)
+	}
+	if sum3.Profile != "second" {
+		t.Fatalf("modified profile = %q, want second", sum3.Profile)
+	}
+
+	// Broken YAML returns ConfigValid=false and does not populate the cache.
+	time.Sleep(10 * time.Millisecond)
+	if err := os.WriteFile(path, []byte("schema_version: [bad\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	respBroken := srv.Handle(ctx, Caller{Admin: false}, req)
+	if !respBroken.OK {
+		t.Fatalf("broken config_summary: %+v", respBroken)
+	}
+	var sumBroken ConfigSummary
+	if err := json.Unmarshal(respBroken.Data, &sumBroken); err != nil {
+		t.Fatal(err)
+	}
+	if sumBroken.ConfigValid {
+		t.Fatal("broken config reported ConfigValid=true")
+	}
+	if srv.summaryCached {
+		t.Fatal("broken config populated summary cache")
+	}
+
+	// Removing the file falls back to defaults (ConfigValid=true, Revision="").
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	respMissing := srv.Handle(ctx, Caller{Admin: false}, req)
+	if !respMissing.OK {
+		t.Fatalf("missing config_summary: %+v", respMissing)
+	}
+	var sumMissing ConfigSummary
+	if err := json.Unmarshal(respMissing.Data, &sumMissing); err != nil {
+		t.Fatal(err)
+	}
+	if !sumMissing.ConfigValid || sumMissing.Revision != "" {
+		t.Fatalf("missing config summary = %+v, want ConfigValid=true and empty Revision", sumMissing)
+	}
+	if !srv.summaryCached {
+		t.Fatal("valid default fallback did not populate summary cache")
+	}
+
+	// MethodReload invalidates the summary cache.
+	if r := srv.Handle(ctx, Caller{Admin: true}, Request{Version: ProtocolVersion, Method: MethodReload}); !r.OK {
+		t.Fatalf("reload: %+v", r)
+	}
+	if srv.summaryCached {
+		t.Fatal("MethodReload did not invalidate summary cache")
+	}
+
+	// Concurrent MethodConfigSummary calls must be race-free.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				r := srv.Handle(ctx, Caller{Admin: false}, req)
+				if !r.OK {
+					t.Errorf("concurrent config_summary failed: %+v", r)
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

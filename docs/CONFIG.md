@@ -12,7 +12,7 @@ precedence is **command-line flags > config file > built-in defaults**.
 writes a default config and never overwrites an existing file.
 
 A config file is optional at runtime: with no file, built-in defaults are used
-(ControlD free p0, 64 MiB cache). An invalid file is a hard error for
+(ControlD free p0, 16 MiB cache). An invalid file is a hard error for
 `enable`/`run`.
 
 ## Top-level fields
@@ -43,7 +43,7 @@ To turn protection off, stop the service (`sigildns service stop` or the GUI
 | `fallback_profile` | string | empty | Optional name of another profile; see below. |
 | `failover_after_seconds` | int | `10` | Total seconds the active profile's servers get, dnsproxy retries included, before the fallback is used (see the first-minute 3 s cap below). `0` = default; max `120`. |
 | `fallback_timeout_seconds` | int | `5` | Seconds each fallback-profile upstream gets; a fallback profile with several upstreams can therefore take that long per server. `0` = default; max `120`. Set on the profile that names the fallback. |
-| `cache` | block | `{enabled: true, size_bytes: 67108864}` | See below. |
+| `cache` | block | `{enabled: true, size_bytes: 16777216}` | See below. |
 | `per_domain` | list of rules | empty | See below. |
 | `filtering` | block | disabled | See below. |
 | `provider` | string | empty | Optional, display-only. Never used for resolution. |
@@ -113,7 +113,7 @@ itself is not running, nothing listens on loopback and no fallback can help.
 | Field | Type | Default | Rules |
 |---|---|---|---|
 | `enabled` | bool | `true` | Enables the dnsproxy cache. |
-| `size_bytes` | integer | `67108864` (64 MiB) | Must be ≥ 0. If `enabled` is true, must be > 0 (an explicit `0` with the cache enabled is an error); an explicit `0` is kept when the cache is disabled. A missing value is normalized to 64 MiB while the cache is enabled. |
+| `size_bytes` | integer | `16777216` (16 MiB) | Must be ≥ 0. If `enabled` is true, must be > 0 (an explicit `0` with the cache enabled is an error); an explicit `0` is kept when the cache is disabled. A missing value is normalized to 16 MiB while the cache is enabled. |
 
 ### `per_domain` (dnsmasq-style routing)
 
@@ -236,7 +236,7 @@ profiles:
       - "2620:fe::9"
     cache:
       enabled: true
-      size_bytes: 67108864
+      size_bytes: 16777216
 ```
 
 Generate the exact block:
@@ -263,7 +263,7 @@ profiles:
     bootstrap: []          # ultralow: empty on purpose for best routing
     cache:
       enabled: true
-      size_bytes: 67108864
+      size_bytes: 16777216
 ```
 
 Ultralow needs one system-resolver lookup at startup to resolve the DoH
@@ -295,7 +295,7 @@ profiles:
       - 76.76.10.22
       - "2606:1a40::22"
       - "2606:1a40:1::22"
-    cache: { enabled: true, size_bytes: 67108864 }
+    cache: { enabled: true, size_bytes: 16777216 }
 ```
 
 Free preset (no id): `p0` unfiltered, `p1` malware, `p2` ads/tracking, `p3`
@@ -318,7 +318,7 @@ profiles:
     upstreams:
       - https://dns.quad9.net/dns-query
     bootstrap: [9.9.9.9, 149.112.112.112]
-    cache: { enabled: true, size_bytes: 67108864 }
+    cache: { enabled: true, size_bytes: 16777216 }
     per_domain:
       - domains: ["corp.example"]
         upstream: "tls://10.0.0.1"

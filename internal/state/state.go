@@ -13,6 +13,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/daika7ana/sigil-dns/internal/winacl"
@@ -85,15 +87,74 @@ type State struct {
 // Store reads and writes the state file at a fixed path.
 type Store struct {
 	path string
+
+	mu         sync.Mutex
+	gen        uint64
+	hasCache   bool
+	cachedMod  int64
+	cachedSize int64
+	cached     *State
 }
 
 // NewStore returns a Store backed by path.
 func NewStore(path string) *Store { return &Store{path: path} }
 
+func (s *Store) invalidate() {
+	s.mu.Lock()
+	s.gen++
+	s.hasCache = false
+	s.cached = nil
+	s.mu.Unlock()
+}
+
+func cloneState(st *State) *State {
+	if st == nil {
+		return nil
+	}
+
+	cp := *st
+	cp.Bypass = slices.Clone(st.Bypass)
+	cp.NameServers = slices.Clone(st.NameServers)
+	if st.Health != nil {
+		h := *st.Health
+		cp.Health = &h
+	}
+	if st.Leak != nil {
+		lk := *st.Leak
+		lk.Servers = slices.Clone(st.Leak.Servers)
+		cp.Leak = &lk
+	}
+
+	return &cp
+}
+
 // Load reads the state file.  It returns ErrNoState if the file does not exist.
 func (s *Store) Load() (st *State, err error) {
+	info, statErr := os.Stat(s.path)
+	if statErr != nil {
+		s.invalidate()
+		if errors.Is(statErr, fs.ErrNotExist) {
+			return nil, ErrNoState
+		}
+
+		return nil, fmt.Errorf("reading state: %w", statErr)
+	}
+
+	modNano, size := info.ModTime().UnixNano(), info.Size()
+
+	s.mu.Lock()
+	if s.hasCache && s.cachedMod == modNano && s.cachedSize == size {
+		cached := cloneState(s.cached)
+		s.mu.Unlock()
+
+		return cached, nil
+	}
+	gen := s.gen
+	s.mu.Unlock()
+
 	data, err := os.ReadFile(s.path)
 	if err != nil {
+		s.invalidate()
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, ErrNoState
 		}
@@ -103,11 +164,26 @@ func (s *Store) Load() (st *State, err error) {
 
 	st = &State{}
 	if err = json.Unmarshal(data, st); err != nil {
+		s.invalidate()
+
 		return nil, fmt.Errorf("%w: parsing state: %w", ErrCorrupt, err)
 	}
 	if st.Mode != ModeOn && st.Mode != ModeOff {
+		s.invalidate()
+
 		// Valid JSON without a usable mode (e.g. "{}") cannot gate recovery.
 		return nil, fmt.Errorf("%w: unknown mode %q", ErrCorrupt, st.Mode)
+	}
+
+	if int64(len(data)) == size {
+		s.mu.Lock()
+		if s.gen == gen {
+			s.cached = cloneState(st)
+			s.cachedMod = modNano
+			s.cachedSize = size
+			s.hasCache = true
+		}
+		s.mu.Unlock()
 	}
 
 	return st, nil
@@ -116,6 +192,9 @@ func (s *Store) Load() (st *State, err error) {
 // Save writes st atomically.  An unreadable existing file is replaced: a
 // corrupt state must not be able to wedge recovery.
 func (s *Store) Save(st *State) (err error) {
+	s.invalidate()
+	defer s.invalidate()
+
 	if st.SchemaVersion == 0 {
 		st.SchemaVersion = SchemaVersion
 	}

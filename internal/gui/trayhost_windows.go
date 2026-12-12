@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -31,10 +32,17 @@ import (
 const (
 	trayHostClass = "SigilDNS.TrayHost"
 
-	// trayHostPoll is the live status refresh cadence.  trayHostFull is the
-	// full-read cadence, which refreshes the on-disk summary (the log path).
-	trayHostPoll = 5 * time.Second
-	trayHostFull = 30 * time.Second
+	// trayHostPoll is the lightweight SCM status cadence; trayHostVerify bounds
+	// how often a steady-state running service is re-verified over the status
+	// pipe.  State or PID transitions always trigger an immediate pipe check.
+	trayHostPoll   = 2 * time.Second
+	trayHostVerify = 60 * time.Second
+
+	// trayHostGCPercent and trayHostMemoryLimit keep the idle tray process's
+	// Go heap small and nudge the background scavenger to decommit unused
+	// spans back to Windows.
+	trayHostGCPercent   = 25
+	trayHostMemoryLimit = 24 << 20
 
 	// trayHostActionTimeout bounds Clear DNS cache in the tray callback, so a
 	// stuck service cannot block the tray thread for the client's 2 min.
@@ -182,6 +190,9 @@ func RunTrayHost() (err error) {
 	}
 	defer procCloseHandle.Call(trayHostMutex)
 
+	debug.SetGCPercent(trayHostGCPercent)
+	debug.SetMemoryLimit(trayHostMemoryLimit)
+
 	// One message loop on one OS thread, as Win32 requires.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -195,7 +206,8 @@ func RunTrayHost() (err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	host := &trayHost{}
+	src := newSource()
+	host := &trayHost{src: src}
 	icon := &trayHostIcon{onAction: func(action string) { host.action(hwnd, action) }}
 
 	waitForShellTray(hwnd, trayHostShellWait)
@@ -205,7 +217,7 @@ func RunTrayHost() (err error) {
 		if exitRequested(hwnd) {
 			return nil
 		}
-		if err = icon.add(trayStatusText(host.snapshot())); err == nil {
+		if err = icon.add(trayStatusText(snapshot{})); err == nil {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -221,7 +233,7 @@ func RunTrayHost() (err error) {
 	prop, _ := syscall.UTF16PtrFromString(trayHostReadyProp)
 	procSetPropW.Call(hwnd, uintptr(unsafe.Pointer(prop)), 1)
 
-	go pollTrayHost(ctx, newSource(), host, func(status string) {
+	go pollTrayHost(ctx, src, serviceProcess, time.Now, trayHostPoll, func(status string) {
 		icon.update(status)
 	})
 
@@ -294,74 +306,117 @@ func (i *trayHostIcon) remove() {
 	i.live = false
 }
 
-// trayHost is the latest sanitized read, shared between the poller goroutine
-// and the tray callback thread.
+// trayHost handles tray menu actions using the shared status source.
 type trayHost struct {
-	mu   sync.Mutex
-	snap snapshot
+	src statusSource
 }
 
-func (h *trayHost) snapshot() (s snapshot) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+// scmQuery queries the service's SCM state without dialing the status pipe.
+type scmQuery func() (pid uint32, running, installed bool, state string, err error)
 
-	return h.snap
-}
-
-func (h *trayHost) set(s snapshot) {
-	h.mu.Lock()
-	h.snap = s
-	h.mu.Unlock()
-}
-
-func (h *trayHost) logPath() (path string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if h.snap.summary == nil {
-		return ""
+// pollTrayHost keeps the status row current with lightweight SCM checks every
+// pollInterval, dialing the status pipe only on transitions into Running, PID
+// changes, unverified state, or the periodic trayHostVerify re-verification.
+func pollTrayHost(ctx context.Context, src statusSource, query scmQuery, now func() time.Time, pollInterval time.Duration, update func(string)) {
+	if query == nil {
+		query = serviceProcess
+	}
+	if now == nil {
+		now = time.Now
+	}
+	if pollInterval <= 0 {
+		pollInterval = trayHostPoll
 	}
 
-	return h.snap.summary.LogPath
-}
+	var (
+		last        string
+		verifiedPID uint32
+		lastVerify  time.Time
+	)
 
-// pollTrayHost keeps the status row current.  A live read is cheap but carries
-// no summary, so the summary from the last full read is merged in; a full read
-// every trayHostFull refreshes it (the log path can change with the config).
-func pollTrayHost(ctx context.Context, src statusSource, host *trayHost, update func(string)) {
-	last := ""
-
-	read := func(full bool) {
-		var snap snapshot
-		if full {
-			snap = readOnce(ctx, src)
-		} else {
-			snap = readLiveOnce(ctx, src)
-			prev := host.snapshot()
-			snap.summary, snap.info = prev.summary, prev.info
-		}
-		host.set(snap)
-
+	emit := func(snap snapshot) {
 		if status := trayStatusText(snap); status != last {
 			last = status
 			update(status)
 		}
 	}
 
-	read(true) // a real state straight away, not "Unknown"
+	read := func() {
+		pid, running, installed, state, err := query()
+		if err != nil {
+			verifiedPID = 0
+			lastVerify = time.Time{}
+			emit(snapshot{trust: trustUnverified})
+			return
+		}
+		if !installed {
+			verifiedPID = 0
+			lastVerify = time.Time{}
+			emit(snapshot{trust: trustVerified, scmState: "not installed"})
+			return
+		}
+		if !running {
+			verifiedPID = 0
+			lastVerify = time.Time{}
+			emit(snapshot{trust: trustVerified, installed: true, scmState: state})
+			return
+		}
 
-	tick := time.NewTicker(trayHostPoll)
+		t := now()
+		if pid != 0 && pid == verifiedPID && !lastVerify.IsZero() {
+			if elapsed := t.Sub(lastVerify); elapsed >= 0 && elapsed < trayHostVerify {
+				emit(snapshot{trust: trustVerified, running: true, installed: true, scmState: state})
+				return
+			}
+		}
+
+		snap := readLiveOnce(ctx, src)
+		if snap.trust == trustVerified && snap.running && pid != 0 {
+			verifiedPID = pid
+			lastVerify = t
+		} else {
+			verifiedPID = 0
+			lastVerify = time.Time{}
+		}
+		emit(snap)
+	}
+
+	read() // a real state straight away, not "Unknown"
+
+	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
 
-	const fullEvery = int(trayHostFull / trayHostPoll)
-	for n := 0; ; n++ {
+	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			read((n+1)%fullEvery == 0)
+			read()
 		}
 	}
+}
+
+func (h *trayHost) openLog() {
+	ctx, cancel := context.WithTimeout(context.Background(), trayHostActionTimeout)
+	defer cancel()
+
+	if path := logPathFor(ctx, h.src); path != "" {
+		_ = openPath(path)
+	}
+}
+
+// logPathFor resolves the effective log path on demand via a full read,
+// returning "" when the summary is unavailable or unverified.
+func logPathFor(ctx context.Context, src statusSource) string {
+	if src == nil {
+		return ""
+	}
+	snap := readOnce(ctx, src)
+	if snap.summary == nil {
+		return ""
+	}
+
+	return snap.summary.LogPath
 }
 
 // action runs one menu choice on sni's tray thread.  It never raises a window
@@ -375,9 +430,7 @@ func (h *trayHost) action(hwnd uintptr, action string) {
 		}
 		_ = launchGUI()
 	case trayActionLog:
-		if path := h.logPath(); path != "" {
-			_ = openPath(path)
-		}
+		go h.openLog()
 	case trayActionFlush:
 		// This callback runs on the thread that owns the tray menu.  The IPC
 		// call can block for the whole timeout, so clear off that thread and

@@ -33,6 +33,9 @@ func TestDefault(t *testing.T) {
 	if len(p.Upstreams) == 0 {
 		t.Error("default profile has no upstreams")
 	}
+	if DefaultCacheSizeBytes != 16<<20 {
+		t.Errorf("DefaultCacheSizeBytes = %d, want %d", DefaultCacheSizeBytes, 16<<20)
+	}
 	if p.Cache == nil || !p.Cache.Enabled || p.Cache.SizeBytes != DefaultCacheSizeBytes {
 		t.Errorf("default cache = %+v, want enabled %d", p.Cache, DefaultCacheSizeBytes)
 	}

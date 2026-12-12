@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -116,6 +118,33 @@ func AdminAuthorizer(net.Conn) Caller { return Caller{Admin: true} }
 // served with this authorizer, so enable/reload are rejected.
 func ReadOnlyAuthorizer(net.Conn) Caller { return Caller{Admin: false} }
 
+type fileStamp struct {
+	exists  bool
+	modNano int64
+	size    int64
+}
+
+func statFile(path string) (fileStamp, bool) {
+	if path == "" {
+		return fileStamp{}, false
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fileStamp{exists: false}, true
+		}
+
+		return fileStamp{}, false
+	}
+
+	return fileStamp{
+		exists:  true,
+		modNano: info.ModTime().UnixNano(),
+		size:    info.Size(),
+	}, true
+}
+
 // Server dispatches IPC requests.
 type Server struct {
 	lc             Lifecycle
@@ -131,6 +160,12 @@ type Server struct {
 	requestTimeout time.Duration
 	maxConns       int
 	sanitize       bool
+
+	summaryMu     sync.Mutex
+	summaryCached bool
+	summaryPath   string
+	summaryStamp  fileStamp
+	summaryData   json.RawMessage
 }
 
 // NewServer returns a Server backed by lc.
@@ -173,8 +208,16 @@ func (s *Server) SetConnLimits(maxConns int, timeout time.Duration) *Server {
 // sets it to the fixed default path.
 func (s *Server) SetConfigPath(path string) *Server {
 	s.configPath = path
+	s.invalidateSummaryCache()
 
 	return s
+}
+
+func (s *Server) invalidateSummaryCache() {
+	s.summaryMu.Lock()
+	s.summaryCached = false
+	s.summaryData = nil
+	s.summaryMu.Unlock()
 }
 
 // SetReloader sets the reload handler (control pipe only).
@@ -255,7 +298,7 @@ func (s *Server) Handle(ctx context.Context, caller Caller, req Request) (resp R
 		})
 
 	case MethodConfigSummary:
-		return s.marshalOK(s.configSummary())
+		return s.handleConfigSummary()
 
 	case MethodEnable:
 		if err := s.lc.Enable(ctx); err != nil {
@@ -270,6 +313,7 @@ func (s *Server) Handle(ctx context.Context, caller Caller, req Request) (resp R
 		}
 
 		sum, err := s.reloader.Reload(ctx)
+		s.invalidateSummaryCache()
 		if err != nil {
 			return s.errorResponse(err)
 		}
@@ -390,11 +434,31 @@ func (s *Server) handleStatus() (resp Response) {
 	return okResponse(data)
 }
 
-// configSummary loads the config from s.configPath and returns a sanitized
-// summary.  A missing file falls back to defaults (valid); a broken file yields
-// a secret-free error summary.
-func (s *Server) configSummary() (sum ConfigSummary) {
-	return LoadSummary(s.configPath)
+// handleConfigSummary returns a stat-cached sanitized config summary when
+// s.configPath has not changed on disk, avoiding repeated YAML parses on idle
+// status polls.  Invalid configs and stat failures are never cached.
+func (s *Server) handleConfigSummary() (resp Response) {
+	s.summaryMu.Lock()
+	defer s.summaryMu.Unlock()
+
+	stamp, ok := statFile(s.configPath)
+	if ok && s.summaryCached && s.summaryPath == s.configPath && s.summaryStamp == stamp {
+		return okResponse(s.summaryData)
+	}
+
+	sum := LoadSummary(s.configPath)
+	resp = s.marshalOK(sum)
+	if ok && resp.OK && sum.ConfigValid {
+		s.summaryCached = true
+		s.summaryPath = s.configPath
+		s.summaryStamp = stamp
+		s.summaryData = resp.Data
+	} else {
+		s.summaryCached = false
+		s.summaryData = nil
+	}
+
+	return resp
 }
 
 // marshalOK marshals v into a success response.

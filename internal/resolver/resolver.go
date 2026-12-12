@@ -30,8 +30,8 @@ const (
 	// DefaultBootstrap is ControlD's free IPv4 bootstrap address.
 	DefaultBootstrap = "76.76.2.11:53"
 
-	// DefaultCacheSizeBytes is 64 MiB.
-	DefaultCacheSizeBytes = 64 << 20
+	// DefaultCacheSizeBytes is 16 MiB.
+	DefaultCacheSizeBytes = 16 << 20
 
 	// ProbeIPv4 is answered for synthetic-name A queries.
 	ProbeIPv4 = "192.0.2.53"

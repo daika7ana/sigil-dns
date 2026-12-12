@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -415,4 +416,102 @@ func TestMarkCleanClearsLeak(t *testing.T) {
 	if st.Leak != nil {
 		t.Fatalf("Leak survived MarkClean: %+v", st.Leak)
 	}
+}
+
+func TestStoreLoadCachesByStatAndClones(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s := NewStore(path)
+
+	initial := &State{
+		Mode:        ModeOn,
+		Intercept:   MechanismNRPT,
+		Upstream:    "https://freedns.controld.com/p0",
+		Bypass:      []string{"corp.example"},
+		NameServers: []string{"127.0.0.1"},
+		Health:      &Health{Ours: true, IPv4: true, Detail: "ok"},
+		Leak:        &Leak{CheckedAt: time.Now().UTC(), Checked: true, Open: true, Servers: []string{"192.0.2.1"}},
+		Dirty:       true,
+	}
+	if err := s.Save(initial); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	first, err := s.Load()
+	if err != nil {
+		t.Fatalf("first Load: %v", err)
+	}
+	if !s.hasCache {
+		t.Fatal("Store did not populate stat cache on Load")
+	}
+
+	// Mutating every reference field on the returned State must not corrupt the cache.
+	first.Mode = ModeOff
+	first.Bypass[0] = "mutated.example"
+	first.NameServers[0] = "0.0.0.0"
+	first.Health.Ours = false
+	first.Leak.Servers[0] = "198.51.100.1"
+
+	second, err := s.Load()
+	if err != nil {
+		t.Fatalf("second Load: %v", err)
+	}
+	if second.Mode != ModeOn || second.Bypass[0] != "corp.example" ||
+		second.NameServers[0] != "127.0.0.1" || !second.Health.Ours ||
+		second.Leak.Servers[0] != "192.0.2.1" {
+		t.Fatalf("cached State was mutated through returned copy: %+v", second)
+	}
+
+	// Save must invalidate the cache immediately even if mtime/size were similar.
+	if err := s.Save(&State{Mode: ModeOff, Intercept: MechanismNRPT}); err != nil {
+		t.Fatalf("Save off: %v", err)
+	}
+	if s.hasCache {
+		t.Fatal("Save did not invalidate stat cache")
+	}
+	third, err := s.Load()
+	if err != nil {
+		t.Fatalf("third Load: %v", err)
+	}
+	if third.Mode != ModeOff {
+		t.Fatalf("Mode after Save = %q, want off", third.Mode)
+	}
+
+	// Out-of-band corrupt write must not be masked by stale cache.
+	if err := os.WriteFile(path, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Load(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("Load after corrupt write = %v, want ErrCorrupt", err)
+	}
+	if s.hasCache {
+		t.Fatal("corrupt Load left cache populated")
+	}
+
+	// Removing the file must return ErrNoState and clear cache.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Load(); !errors.Is(err, ErrNoState) {
+		t.Fatalf("Load after remove = %v, want ErrNoState", err)
+	}
+
+	// Concurrent Load and Save must be race-free.
+	if err := s.Save(&State{Mode: ModeOn, Intercept: MechanismNRPT}); err != nil {
+		t.Fatalf("re-Save: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := range 20 {
+				if id == 0 && j%5 == 0 {
+					_ = s.Save(&State{Mode: ModeOn, Intercept: MechanismNRPT})
+					continue
+				}
+				_, _ = s.Load()
+			}
+		}(i)
+	}
+	wg.Wait()
 }

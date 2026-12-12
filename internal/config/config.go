@@ -31,7 +31,7 @@ import (
 // SchemaVersion is the current config schema version.
 const SchemaVersion = 1
 
-// DefaultCacheSizeBytes is 64 MiB.
+// DefaultCacheSizeBytes is 16 MiB.
 const DefaultCacheSizeBytes = resolver.DefaultCacheSizeBytes
 
 // DefaultProfileName is the name of the default profile.
@@ -315,7 +315,7 @@ type Config struct {
 }
 
 // Default returns the default configuration: one "default" profile, cache
-// enabled at 64 MiB, ControlD free p0.
+// enabled at 16 MiB, ControlD free p0.
 func Default() (c *Config) {
 	return &Config{
 		SchemaVersion: SchemaVersion,

@@ -530,7 +530,7 @@ profiles:
         enabled: true               # optional; omitted = enabled
       - domains: ["printer.lan"]
         bypass: true                # resolve via normal interface DNS
-    cache: { enabled: true, size_bytes: 67108864 }
+    cache: { enabled: true, size_bytes: 16777216 }
     filtering:
       enabled: true
       block_response: 0.0.0.0       # or nxdomain

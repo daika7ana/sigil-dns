@@ -346,7 +346,7 @@ Precedence when starting: **command-line flags > config file > built-in
 defaults**.
 
 `config init` writes a minimal default: one profile named `default` using
-ControlD free p0 with a 64 MiB cache. A fuller annotated example lives in
+ControlD free p0 with a 16 MiB cache. A fuller annotated example lives in
 [config.example.yaml](config.example.yaml); see [docs/CONFIG.md](docs/CONFIG.md)
 for every field, validation rule, the `block_response` values, and `per_domain`
 semantics.

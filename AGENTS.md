@@ -93,7 +93,7 @@ tray host) · `logging`/`winacl`/`redact`/`version`/`health`.
     `SigilDNS`: user-bound trigger, `InteractiveToken`, `HighestAvailable`, launching
     `--tray` with no UAC at sign-in — SPEC §15.3.8 exception; removed when the tray is
     disabled and by uninstall), `trayhost_windows.go` (**separate no-window tray process**:
-    `sni.Tray` icon/menu, 5 s status poll; a hidden top-level control window is how
+    `sni.Tray` icon/menu, 2 s SCM status check (60 s pipe re-verify); a hidden top-level control window is how
     the GUI finds the host (FindWindowW) and asks it to exit (WM_CLOSE), while the
     session mutex `Local\SigilDNS.TrayHost` is the single-instance guard; ~25–30 MB,
     so the GUI exits on close / minimize-to-tray instead of keeping the OpenGL
