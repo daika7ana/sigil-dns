@@ -10,7 +10,7 @@ security), §10 (packaging) before changing behaviour. `README.md` +
 
 ## Commands (there is no Go toolchain on the host)
 Use the Docker wrapper `dev/go` — never call `go` directly, never install a toolchain.
-It runs `golang:1.27.4` with the repo at `/w` and forwards `GOOS`/`GOARCH`/`CGO_ENABLED`.
+It runs `golang:1.27.5` with the repo at `/w` and forwards `GOOS`/`GOARCH`/`CGO_ENABLED`.
 
 ```sh
 ./dev/go build ./...                            # default build (GUI-free)
@@ -209,10 +209,11 @@ tray host) · `logging`/`winacl`/`redact`/`version`/`health`.
   Commit style: imperative subject, no trailers.
 
 ## Pinned dependencies (why)
-`AdguardTeam/dnsproxy v0.86.0` (engine; needs Go ≥1.26.8; **no `Config.BootstrapDNS`** —
-bootstrap is `upstream.Options.Bootstrap`, and `Upstream.Exchange` takes
-`(ctx, *dns.Msg)` — check the pinned tag's source, not docs) ·
-`AdguardTeam/urlfilter v0.23.4` (**GPL-3.0**) · `go-gui-org/go-gui v0.99.1` (GUI +
+`AdguardTeam/dnsproxy v0.87.1` (engine; needs Go ≥1.27.4; **no `Config.BootstrapDNS`** —
+bootstrap is `upstream.Options.Bootstrap`, `Upstream.Exchange` takes
+`(ctx, *dns.Msg)`, and `Config.CacheSizeBytes` is a `datasize.ByteSize` since v0.87.1
+(was `int`) — check the pinned tag's source, not docs) ·
+`AdguardTeam/urlfilter v0.23.4` (**GPL-3.0**) · `go-gui-org/go-gui v0.101.0` (GUI +
 tray backend; pre-1.0, pin deliberately; since v0.98.0 the Win32 tray menu is built
 from the same node list a click resolves through, so `internal/gui/tray.go` uses the
 natural item IDs, and the library sets `NIF_SHOWTIP` itself — the old shift and

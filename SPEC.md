@@ -91,13 +91,13 @@ The GUI and README surface this table; it is a product boundary, not a bug.
 
 | Concern | Choice | License |
 |---|---|---|
-| Language | Go 1.27.4 | — |
-| DNS engine | `github.com/AdguardTeam/dnsproxy` v0.86.0 (embedded) | Apache-2.0 |
-| Wire/types | `github.com/miekg/dns` v1.1.73 | BSD-3 |
+| Language | Go 1.27.5 | — |
+| DNS engine | `github.com/AdguardTeam/dnsproxy` v0.87.1 (embedded) | Apache-2.0 |
+| Wire/types | `github.com/miekg/dns` v1.1.74 | BSD-3 |
 | Filtering | `github.com/AdguardTeam/urlfilter` v0.23.4 (`DNSEngine`) | **GPL-3.0** → whole app GPLv3 |
 | Windows service | `golang.org/x/sys/windows/svc` | BSD-3 |
 | IPC | `github.com/Microsoft/go-winio` v0.6.4 (deliberately pinned) | MIT |
-| GUI + tray | `github.com/go-gui-org/go-gui` v0.99.1 (`sni.Tray`) | MIT |
+| GUI + tray | `github.com/go-gui-org/go-gui` v0.101.0 (`sni.Tray`) | MIT |
 | Config | YAML (`gopkg.in/yaml.v3`) | MIT/Apache |
 | State | JSON (stdlib), atomic write, ACL SYSTEM+Admins | — |
 
@@ -331,7 +331,7 @@ WSL2 (NAT) may bypass loopback DNS. Documented techniques: `dnsTunneling` in
   the window is measured from construction. A successful fallback logs one
   rate-limited `fallback used` record at info level (profile name and duration
   only — never an id, URL, or query name).
-- **Integration pitfalls (verified against pinned dnsproxy v0.86.0):**
+- **Integration pitfalls (verified against pinned dnsproxy v0.87.1):**
   - There is no `BeforeRequestHandler`. `Config.RequestHandler` **replaces**
     `DefaultHandler`; the handler must call `p.Resolve` exactly once
     (double-forwarding trap) or short-circuit.
@@ -342,9 +342,11 @@ WSL2 (NAT) may bypass loopback DNS. Documented techniques: `dnsTunneling` in
     also flushes the Windows DNS cache.
   - Hand-built blocked / `$dnsrewrite` responses are **not cached** — set
     TTL/RA/flags yourself.
-  - The `[/domain/]upstream` text parser lives in dnsproxy's `internal/cmd`
-    (not importable) → we maintain our own parser for `#`, `//`, wildcards, and
-    DS semantics (AdGuard Home's is the reference).
+  - Per-domain rules are rendered to dnsmasq text by `rulesToLines` and parsed by
+    dnsproxy's exported `proxy.ParseUpstreamsConfig` (since v0.86.0), so the
+    matching semantics — most-specific-wins, `//`, `*.sub.domain`, `#` exclusions —
+    are dnsproxy's, not ours. `ValidateRuleDomain` / `ValidateRuleUpstream` run the
+    same parser, so an accepted rule cannot fail later at resolver construction.
 - Cache: bounded size; optimistic mode deferred.
 
 ---
@@ -753,7 +755,7 @@ Public DNS, OpenBLD, and uBlockDNS presets. Details in §15.4.
 - **Quad9 ECS variants / captive portals** — ECS leaks a prefix (opt-in only);
   captive-portal back-off is implemented but remains a rough edge.
 - **GPLv3 obligations** — ship LICENSE + source; documented in README.
-- **go-gui is pre-1.0** — pin (`v0.99.1`), update deliberately. The GUI is a
+- **go-gui is pre-1.0** — pin (`v0.101.0`), update deliberately. The GUI is a
   client, so swapping the shell does not touch the service core.
 
 ---
@@ -769,7 +771,7 @@ than reimplement it.
 
 ## 15. GUI — go-gui
 
-**Toolkit: `github.com/go-gui-org/go-gui` (MIT), pinned `v0.99.1`.** Chosen over
+**Toolkit: `github.com/go-gui-org/go-gui` (MIT), pinned `v0.101.0`.** Chosen over
 Wails and verified by a hello-world spike cross-built on Linux and run on Win11
 24H2.
 

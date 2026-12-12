@@ -17,6 +17,7 @@ import (
 
 	"github.com/AdguardTeam/dnsproxy/proxy"
 	"github.com/AdguardTeam/dnsproxy/upstream"
+	"github.com/c2h5oh/datasize"
 	"github.com/daika7ana/sigil-dns/internal/filter"
 	"github.com/miekg/dns"
 )
@@ -611,7 +612,7 @@ func (r *Resolver) build(addrs []string) (p *proxy.Proxy, err error) {
 		Fallbacks:      r.fallbackConf,
 		RequestHandler: r.handler,
 		CacheEnabled:   !r.cacheDisabled,
-		CacheSizeBytes: r.cacheSize,
+		CacheSizeBytes: datasize.ByteSize(r.cacheSize),
 		// Ask validating upstreams for AD/RRSIGs; sigildns does not validate itself.
 		DNSSECEnabled: true,
 	})
