@@ -100,7 +100,7 @@ func TestRuleDraftSeedsEnabled(t *testing.T) {
 }
 
 // TestRuleDraftSeedsBypass proves the editor's rule rows take their kind from
-// the sanitized per-domain summary, so draftDirty can see a kind change.
+// the sanitized per-domain summary, so the baseline comparison sees a kind change.
 func TestRuleDraftSeedsBypass(t *testing.T) {
 	d := draftForProfile(ipc.ProfileSummary{
 		Name: "default",
@@ -514,6 +514,7 @@ func runSave(t *testing.T, id string) (got applyRequest) {
 	app := settingsApp()
 	app.draft = profileDraft{name: "work", provider: providers.NextDNS, variant: "ultralow", protocol: "doh"}
 	app.seeded = true // keep the hand-built draft; do not reseed from the summary
+	app.draftEdited = true
 	app.apply = func(_ context.Context, req applyRequest) (applyResult, error) {
 		ch <- req
 
@@ -647,8 +648,11 @@ func TestDefaultProfileOnFreshInstall(t *testing.T) {
 		t.Fatalf("default profile invented a resolver id: %q", app.draft.id)
 	}
 
-	// The editor and Save are usable immediately.
+	// The editor is usable immediately; Save waits for an actual edit.
 	assertDisabled(t, root, w, "gui:edit:provider", false)
+	assertDisabled(t, root, w, "gui:profile:save", true)
+	app.draftEdited = true
+	root = w.TestRender(nil)
 	assertDisabled(t, root, w, "gui:profile:save", false)
 }
 
@@ -724,6 +728,8 @@ func TestSaveWhileStoppedSendsEmptyRevision(t *testing.T) {
 	}
 
 	w := newSettingsWindow(t, app)
+	w.TestRender(nil)
+	app.draftEdited = true
 	w.TestRender(nil)
 
 	if err := w.TestClick("gui:profile:save"); err != nil {
@@ -999,13 +1005,32 @@ func TestResolverIDHint(t *testing.T) {
 }
 
 // TestEditorProviderLabelNotDuplicated proves "Provider" is printed once in the
-// profile editor — the field-group heading only — now that the provider select
-// carries no visible label (it keeps a name for assistive tech instead).
+// profile editor: the select carries the visible field label.
 func TestEditorProviderLabelNotDuplicated(t *testing.T) {
 	w, root := layoutFor(t, settingsApp(), defaultWidth, defaultHeight)
 	card := mustFindLayout(t, w, root, "gui:card:editor")
 	if n := countText(card, "Provider"); n != 1 {
 		t.Fatalf(`"Provider" rendered %d times, want 1`, n)
+	}
+	assertNoFindings(t, w)
+}
+
+// TestRulesVisibleFieldLabels proves the rules-page fields carry visible label
+// text instead of relying on placeholders alone.
+func TestRulesVisibleFieldLabels(t *testing.T) {
+	app := rulesApp()
+	app.draft.name = "default"
+	app.draft.lists = []listDraft{{host: "ads.example", enabled: true}}
+	app.draft.perDomain = []ruleDraft{{domains: "a.example", enabled: true}}
+	app.draft.rulesKnown = true
+	app.seeded = true
+
+	w, root := layoutFor(t, app, defaultWidth, 2400)
+	texts := textSet(mustFindLayout(t, w, root, "gui:rules"))
+	for _, want := range []string{"Filter list URL", "Upstream server"} {
+		if !texts[want] {
+			t.Errorf("rules page is missing the visible field label %q", want)
+		}
 	}
 	assertNoFindings(t, w)
 }

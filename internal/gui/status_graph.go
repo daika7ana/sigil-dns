@@ -114,12 +114,68 @@ func drawStatusGraph(dc *gogui.DrawContext, v statusVisual) {
 	}
 }
 
+// statusShieldGlyph is the compact shield motif beside the header title.  It
+// carries the same state mark as the hero shield, so the protection-state
+// visual language stays with the app identity on every page.
+func statusShieldGlyph(v statusVisual) gogui.View {
+	const size float32 = 18
+
+	return gogui.DrawCanvas(gogui.DrawCanvasCfg{
+		ID:     "gui:brand:shield",
+		Width:  size,
+		Height: size,
+		Sizing: gogui.FixedFixed,
+		A11YCfg: gogui.A11YCfg{
+			A11YLabel: statusGraphLabel(v.kind),
+		},
+		AlwaysRedraw: true,
+		OnDraw: func(dc *gogui.DrawContext) {
+			drawStatusShieldGlyph(dc, v, size)
+		},
+	})
+}
+
+// drawStatusShieldGlyph paints the small shield outline and its state mark.
+func drawStatusShieldGlyph(dc *gogui.DrawContext, v statusVisual, size float32) {
+	cx, cy := size/2, size/2
+	hw, hh := size*0.34, size*0.40
+	ink := v.accent
+	shield := shieldPathCorner(cx, cy, hw, hh, size*0.16)
+
+	dc.FillPath(&shield, ink.WithOpacity(0.14), gogui.FillNonzero)
+	soft := gogui.StrokeStyle{Cap: gogui.StrokeRoundCap, Join: gogui.StrokeRoundJoin}
+	dc.StrokePath(&shield, ink.WithOpacity(0.9), 1.4, soft)
+
+	switch v.kind {
+	case kindRunning:
+		var check gogui.CanvasPath
+		check.MoveTo(cx-hw*0.34, cy+hh*0.02)
+		check.LineTo(cx-hw*0.08, cy+hh*0.24)
+		check.LineTo(cx+hw*0.40, cy-hh*0.22)
+		dc.StrokePath(&check, ink, 1.8, soft)
+	case kindDegraded, kindDirty:
+		var stem gogui.CanvasPath
+		stem.MoveTo(cx, cy-hh*0.28)
+		stem.LineTo(cx, cy+hh*0.10)
+		dc.StrokePath(&stem, ink, 1.8, soft)
+		dc.FilledCircle(cx, cy+hh*0.30, size*0.055, ink)
+	case kindUnverified:
+		var dash gogui.CanvasPath
+		dash.MoveTo(cx-hw*0.24, cy)
+		dash.LineTo(cx+hw*0.24, cy)
+		dc.StrokePath(&dash, ink, 1.8, soft)
+	}
+}
+
 // shieldPath builds the heraldic shield outline: rounded shoulders, straight
 // sides, and a soft taper to the point.  Coordinates are canvas-local.
 func shieldPath(cx, cy, hw, hh float32) gogui.CanvasPath {
+	return shieldPathCorner(cx, cy, hw, hh, 14)
+}
+
+func shieldPathCorner(cx, cy, hw, hh, corner float32) gogui.CanvasPath {
 	var p gogui.CanvasPath
 	top := cy - hh
-	const corner = 14
 
 	p.MoveTo(cx-hw+corner, top)
 	p.LineTo(cx+hw-corner, top)

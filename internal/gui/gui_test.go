@@ -350,14 +350,14 @@ func TestPlanPower(t *testing.T) {
 		action    guiAction
 		wantNote  bool
 	}{
-		{"running", kindRunning, true, true, false, true, "", false},
+		{"running", kindRunning, true, true, false, true, actionServiceStop, false},
 		{"stopped-not-installed", kindStopped, false, false, false, true, "", true},
 		{"stopped-installed", kindStopped, true, false, false, true, actionEnable, true},
-		{"interception-off", kindStopped, true, true, false, true, "", true},
+		{"interception-off", kindStopped, true, true, false, true, actionEnable, true},
 		{"dirty-leftover", kindDirty, true, true, false, true, actionRestore, true},
-		{"degraded", kindDegraded, true, true, false, true, "", true},
+		{"degraded", kindDegraded, true, true, false, true, actionServiceStop, true},
 		{"unverified", kindUnverified, true, true, false, false, "", true},
-		{"busy", kindRunning, true, true, true, true, "", false},
+		{"busy", kindRunning, true, true, true, true, actionServiceStop, false},
 	}
 
 	for _, tt := range tests {
@@ -369,20 +369,14 @@ func TestPlanPower(t *testing.T) {
 			if tt.wantNote != (got.note != "") {
 				t.Errorf("note = %q, wantNote = %v", got.note, tt.wantNote)
 			}
-			// The control always moves towards protection: a stopped service
-			// must offer Enable (not a Restore that repeats itself), and Restore
-			// is only for a crash leftover whose service is already running.
-			if tt.kind == kindRunning && got.action != "" {
-				t.Fatal("a healthy running state must never offer a power action")
-			}
-			if tt.kind == kindStopped && tt.running && got.action != "" {
-				t.Fatal("Restore must not be offered while the service runs")
-			}
 			if got.action == actionRestore && tt.kind != kindDirty {
 				t.Fatal("Restore is only for the dirty leftover state")
 			}
-			if tt.kind == kindStopped && tt.installed && !tt.running && got.action != actionEnable {
+			if tt.kind == kindStopped && tt.installed && got.action != actionEnable {
 				t.Fatalf("stopped-installed action = %q, want %q", got.action, actionEnable)
+			}
+			if tt.kind == kindRunning && tt.trusted && !tt.busy && got.action != actionServiceStop {
+				t.Fatalf("running action = %q, want %q", got.action, actionServiceStop)
 			}
 		})
 	}
@@ -403,32 +397,32 @@ func TestNoticeForOutcome(t *testing.T) {
 		{
 			name: "success", action: actionEnable,
 			res:  applyResult{ok: true, message: "config applied"},
-			kind: noticeSuccess, title: "Enabled",
+			kind: noticeSuccess, title: "Protection started",
 		},
 		{
 			name: "failure", action: actionEnable,
 			res:  applyResult{ok: false, errText: "bind 127.0.0.1:53: access denied"},
-			kind: noticeError, title: "Could not enable protection", body: "Bind 127.0.0.1:53: access denied.",
+			kind: noticeError, title: "Could not start protection", body: "Bind 127.0.0.1:53: access denied.",
 		},
 		{
 			name: "stop-service-success", action: actionServiceStop,
 			res:  applyResult{ok: true, message: "service stopped"},
-			kind: noticeSuccess, title: "Service stopped",
+			kind: noticeSuccess, title: "Protection stopped",
 		},
 		{
 			name: "stop-service-failure", action: actionServiceStop,
 			res:  applyResult{ok: false, errText: "the service did not stop"},
-			kind: noticeError, title: "Could not stop the service", body: "The service did not stop.",
+			kind: noticeError, title: "Could not stop protection", body: "The service did not stop.",
 		},
 		{
 			name: "launch error", action: actionEnable,
 			err:  errors.New("creating staging dir: access denied"),
-			kind: noticeError, title: "Could not enable protection", body: "Creating staging dir: access denied.",
+			kind: noticeError, title: "Could not start protection", body: "Creating staging dir: access denied.",
 		},
 		{
 			name: "helper context canceled", action: actionEnable,
 			res:  applyResult{errText: "context canceled"},
-			kind: noticeError, title: "Could not enable protection", body: "Context canceled.",
+			kind: noticeError, title: "Could not start protection", body: "Context canceled.",
 		},
 		{
 			name: "cancel-as-result", action: actionRestore,
@@ -503,11 +497,11 @@ func TestNoticeForCopy(t *testing.T) {
 		{"pause adds the auto-resume note", actionPauseFiltering, applyResult{ok: true, message: "resumes automatically in 15 minutes"}, "Filtering paused", "Resumes automatically in 15 minutes."},
 		{"generic cache jargon", actionClearCache, applyResult{ok: true, message: "Windows DNS cache cleared"}, "DNS cache cleared", ""},
 		{"generic uninstall jargon", actionUninstall, applyResult{ok: true, message: "service uninstalled (no active interception)"}, "Service removed", ""},
-		{"duplicate title", actionServiceStop, applyResult{errText: "could not stop the service"}, "Could not stop the service", ""},
+		{"duplicate title", actionServiceStop, applyResult{errText: "could not stop protection"}, "Could not stop protection", ""},
 		{"generic failure", actionInstall, applyResult{errText: "service could not be installed"}, "Could not install the service", ""},
-		{"punctuation only", actionEnable, applyResult{errText: "..."}, "Could not enable protection", ""},
-		{"real cause", actionEnable, applyResult{errText: "bind 127.0.0.1:53: access denied"}, "Could not enable protection", "Bind 127.0.0.1:53: access denied."},
-		{"cause already a sentence", actionEnable, applyResult{errText: "Access denied while binding."}, "Could not enable protection", "Access denied while binding."},
+		{"punctuation only", actionEnable, applyResult{errText: "..."}, "Could not start protection", ""},
+		{"real cause", actionEnable, applyResult{errText: "bind 127.0.0.1:53: access denied"}, "Could not start protection", "Bind 127.0.0.1:53: access denied."},
+		{"cause already a sentence", actionEnable, applyResult{errText: "Access denied while binding."}, "Could not start protection", "Access denied while binding."},
 	}
 
 	for _, tt := range tests {
@@ -647,6 +641,12 @@ func TestServiceActionClickInvokesApply(t *testing.T) {
 			if err := w.TestClick(tt.id); err != nil {
 				t.Fatalf("click %s: %v", tt.id, err)
 			}
+			if tt.want == actionServiceStop {
+				w.TestRender(nil)
+				if err := w.TestClick("gui:service:stop:confirm:1"); err != nil {
+					t.Fatalf("click stop confirm: %v", err)
+				}
+			}
 
 			select {
 			case action := <-got:
@@ -773,7 +773,7 @@ func TestAboutLinksOpen(t *testing.T) {
 	app.page = pageAbout
 
 	w := gogui.NewTestWindow(t, gogui.WindowCfg{
-		Width: defaultWidth, Height: defaultHeight, State: app,
+		Width: defaultWidth, Height: defaultHeight + 240, State: app,
 	})
 	w.SetView(view)
 	w.TestRender(nil)

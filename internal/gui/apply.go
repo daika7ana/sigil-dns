@@ -138,9 +138,18 @@ func runRequest(w *gogui.Window, req applyRequest) {
 			a := gogui.State[App](win)
 			if res.ok {
 				a.reflectFilteringAction(req.action)
-				// The applied buffer is the new baseline; the next poll reseeds
-				// it from the fresh summary.
-				a.draftEdited = false
+				if req.draft != nil {
+					a.draftEdited = false
+					a.draftBase = *req.draft
+				}
+				if req.action == actionSaveLog {
+					a.logBase = a.log
+					a.logEdited = false
+					a.logPending = true
+				}
+				if req.action == actionEnable {
+					a.logPending = false
+				}
 			}
 			a.busy = false
 			a.busyNote = ""

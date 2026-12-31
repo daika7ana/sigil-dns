@@ -79,12 +79,16 @@ type powerState struct {
 // interception is on.
 func planPower(kind statusKind, installed, running, busy, trusted bool) (ps powerState) {
 	switch {
-	case !trusted || busy:
-		// A gated or in-flight action is not offered.
+	case !trusted:
+		// A gated action is not offered.
 	case kind == kindDirty:
 		ps.action = actionRestore
-	case kind == kindStopped && installed && !running:
+	case kind == kindStopped && installed:
 		ps.action = actionEnable
+	case kind == kindDegraded:
+		ps.action = actionServiceStop
+	case kind == kindRunning:
+		ps.action = actionServiceStop
 	}
 
 	switch {
@@ -101,7 +105,7 @@ func planPower(kind statusKind, installed, running, busy, trusted bool) (ps powe
 	case kind == kindStopped:
 		ps.note = "Starting the service turns protection on."
 	case kind == kindDegraded:
-		ps.note = "The resolver needs attention. Check Settings."
+		ps.note = "The resolver needs attention. Stop protection or check the logs."
 	}
 
 	return ps
@@ -124,17 +128,17 @@ type actionMeta struct {
 // disabled state reads as greyed rather than a pale filled-primary);
 // Uninstall/Delete are the destructive actions.
 var actionMetas = map[guiAction]actionMeta{
-	actionEnable: {"Turn on protection", gogui.ButtonPrimary,
-		"Waiting for administrator approval to turn on protection\u2026", "Enabled", "Could not enable protection"},
-	actionRestore: {"Restore now", gogui.ButtonPrimary,
+	actionEnable: {"Start protection", gogui.ButtonPrimary,
+		"Waiting for administrator approval to start protection\u2026", "Protection started", "Could not start protection"},
+	actionRestore: {"Restore DNS", gogui.ButtonPrimary,
 		"Waiting for administrator approval to restore DNS settings\u2026", "DNS settings restored", "Could not restore DNS settings"},
-	actionInstall: {"Install", gogui.ButtonSecondary,
+	actionInstall: {"Install service", gogui.ButtonSecondary,
 		"Waiting for administrator approval to install the service\u2026", "Service installed", "Could not install the service"},
-	actionUninstall: {"Uninstall", gogui.ButtonDanger,
+	actionUninstall: {"Uninstall service", gogui.ButtonDanger,
 		"Waiting for administrator approval to uninstall the service\u2026", "Service removed", "Could not remove the service"},
-	actionServiceStop: {"Stop", gogui.ButtonSecondary,
-		"Waiting to stop the service\u2026", "Service stopped", "Could not stop the service"},
-	actionSaveProfile: {"Save", gogui.ButtonPrimary,
+	actionServiceStop: {"Stop protection", gogui.ButtonSecondary,
+		"Waiting to stop the service\u2026", "Protection stopped", "Could not stop protection"},
+	actionSaveProfile: {"Save profile", gogui.ButtonPrimary,
 		"Waiting for administrator approval to save the profile\u2026", "Profile saved", "Could not save the profile"},
 	actionAddProfile: {"Add", gogui.ButtonPrimary,
 		"Waiting for administrator approval to add the profile\u2026", "Profile added", "Could not add the profile"},
@@ -153,7 +157,7 @@ var actionMetas = map[guiAction]actionMeta{
 		"Filtering paused", "Could not pause filtering"},
 	actionResumeFiltering: {"Resume filtering", gogui.ButtonSecondary,
 		"Waiting for the service to resume filtering\u2026", "Filtering resumed", "Could not resume filtering"},
-	actionSaveLog: {"Apply", gogui.ButtonPrimary,
+	actionSaveLog: {"Apply logging", gogui.ButtonPrimary,
 		"Waiting for administrator approval to save logging settings\u2026", "Logging settings saved", "Could not save logging settings"},
 }
 

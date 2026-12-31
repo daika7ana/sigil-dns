@@ -4,11 +4,13 @@ package gui
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
 	gogui "github.com/go-gui-org/go-gui/gui"
 
+	"github.com/daika7ana/sigil-dns/internal/config"
 	"github.com/daika7ana/sigil-dns/internal/providers"
 )
 
@@ -24,13 +26,13 @@ func settingsPage(t gogui.Theme, app *App, windowWidth int) gogui.View {
 	floor := selectFloor(windowWidth)
 
 	content := withEditNotice(t, app, nil)
-
+	content = append(content, pageTitle(t, "gui:page:title:settings", "Settings"))
 	content = append(content,
 		serviceCard(t, app),
-		appearanceCard(t, app),
-		trayCard(t, app),
 		profilesCard(t, app, floor),
 		editorCard(t, app, floor),
+		appearanceCard(t, app),
+		trayCard(t, app),
 	)
 
 	return pageColumn("gui:settings", content)
@@ -45,23 +47,11 @@ func settingsPage(t gogui.Theme, app *App, windowWidth int) gogui.View {
 func rulesPage(t gogui.Theme, app *App, windowWidth int) gogui.View {
 	app.ensureDraft()
 	disabled := app.busy || !canEdit(app.snap) || app.draft.name == ""
-	floor := selectFloor(windowWidth)
-
-	// Filtering belongs with the lists it drives: the switch and its block
-	// response sit above the rows, not in Settings.
-	listsContent := filteringFields(t, app.draft, disabled, floor)
-	listsContent = append(listsContent,
-		gogui.Separator(gogui.SeparatorCfg{
-			ID:    "gui:lists:filtering:divider",
-			Color: t.ColorBorder,
-		}),
-		listSection(t, app, app.draft, disabled),
-	)
 
 	content := withEditNotice(t, app, nil)
 	content = append(content,
-		// The page has no separate title bar, so this quiet context line names
-		// the profile the two editors below are writing to.
+		pageTitle(t, "gui:page:title:rules", "Lists & rules"),
+		// Name the profile the two editors below are writing to.
 		gogui.Row(gogui.ContainerCfg{
 			ID:         "gui:rules:intro",
 			Sizing:     gogui.FillFit,
@@ -78,11 +68,13 @@ func rulesPage(t gogui.Theme, app *App, windowWidth int) gogui.View {
 				chip(t, fallback(app.draft.name, "—")),
 			},
 		}),
-		card(t, "gui:card:lists", "Filter lists", listsContent),
+		card(t, "gui:card:lists", "Filter lists", []gogui.View{
+			listSection(t, app, app.draft, disabled),
+		}),
 		card(t, "gui:card:rules", "Per-domain routing", []gogui.View{
 			ruleSection(t, app.draft, disabled),
 		}),
-		saveRow(app.draft, disabled),
+		saveRow(t, app, app.draft, disabled),
 	)
 
 	return pageColumn("gui:rules", content)
@@ -140,6 +132,7 @@ func (a *App) ensureDraft() {
 		a.selected = a.active
 	}
 	a.draft = draftFromSummary(sum, a.selected)
+	a.draftBase = a.draft
 	if len(a.profiles) == 0 && a.active != "" {
 		a.profiles = []string{a.active}
 	}
@@ -155,6 +148,7 @@ func (a *App) seedDefault() {
 	a.active = d.name
 	a.selected = d.name
 	a.draft = d
+	a.draftBase = d
 	a.seeded = true
 	a.draftEdited = false
 }
@@ -193,10 +187,12 @@ func (a *App) refreshProfiles() {
 	if !slices.Contains(names, a.selected) {
 		a.selected = a.active
 		a.draft = draftFromSummary(sum, a.selected)
+		a.draftBase = a.draft
 		a.seeded = true
 		a.draftEdited = false
 	} else if !a.draftEdited {
 		a.draft = draftFromSummary(sum, a.selected)
+		a.draftBase = a.draft
 	}
 }
 
@@ -221,18 +217,17 @@ func serviceCard(t gogui.Theme, app *App) gogui.View {
 		// only shows for an installed service — a control that cannot work is
 		// not offered.
 		action := actionEnable
-		label := "Start"
 		id := "gui:service:start"
 		if enabled(app.snap) {
 			action = actionServiceStop
-			label = "Stop"
 			id = "gui:service:stop"
 		}
 
 		startCfg := gogui.ButtonCfg{
-			ID: id, Variant: gogui.ButtonSecondary, Label: label,
+			ID: id, Variant: gogui.ButtonSecondary, Label: actionLabel(action),
 			Disabled: disabled,
-			OnClick:  func(ctx gogui.EventCtx) { runAction(ctx, action) },
+			Loading:  app.busy && app.busyAction == action,
+			OnClick:  func(ctx gogui.EventCtx) { runPowerAction(ctx, action) },
 		}
 		switch {
 		case disabled:
@@ -249,14 +244,15 @@ func serviceCard(t gogui.Theme, app *App) gogui.View {
 		// so it wears the shared subordinate danger outline rather than a
 		// filled red block beside the calm Stop control.
 		controls = append(controls, dangerOutlineButton(t,
-			"gui:service:uninstall", actionLabel(actionUninstall)+" service",
+			"gui:service:uninstall", actionLabel(actionUninstall),
 			disabled, confirmUninstall))
 	} else {
 		controls = append(controls, gogui.Button(gogui.ButtonCfg{
 			ID:       "gui:service:install",
 			Variant:  actionVariant(actionInstall),
-			Label:    actionLabel(actionInstall) + " service",
+			Label:    actionLabel(actionInstall),
 			Disabled: disabled,
+			Loading:  app.busy && app.busyAction == actionInstall,
 			OnClick:  func(ctx gogui.EventCtx) { runAction(ctx, actionInstall) },
 		}))
 	}
@@ -306,6 +302,24 @@ func confirmUninstall(ctx gogui.EventCtx) {
 		FocusID:    "gui:service:uninstall:confirm",
 		OnOkYes:    func(w *gogui.Window) { runAction(gogui.EventCtx{Window: w}, actionUninstall) },
 	})
+}
+
+func confirmStopProtection(ctx gogui.EventCtx) {
+	ctx.Window.Dialog(gogui.DialogCfg{
+		DialogType: gogui.DialogConfirm,
+		Title:      "Stop protection",
+		Body:       "Stopping the service turns off DNS protection until you start it again.",
+		FocusID:    "gui:service:stop:confirm",
+		OnOkYes:    func(w *gogui.Window) { runAction(gogui.EventCtx{Window: w}, actionServiceStop) },
+	})
+}
+
+func runPowerAction(ctx gogui.EventCtx, action guiAction) {
+	if action == actionServiceStop {
+		confirmStopProtection(ctx)
+		return
+	}
+	runAction(ctx, action)
 }
 
 // serviceBadge is the SCM state as a Fluent status pill.  It carries the
@@ -423,7 +437,7 @@ func dangerOutlineColors(t gogui.Theme) gogui.ColorSet {
 	return gogui.ColorSet{
 		Base:     t.ColorInterior,
 		Hover:    t.ColorErrorSubtle,
-		Click:    t.ColorErrorSubtle,
+		Click:    t.ColorErrorSubtle.Over(t.ColorErrorSubtle),
 		Focus:    t.ColorInterior,
 		Border:   t.Cfg.ColorError,
 		Disabled: t.Cfg.ColorActive,
@@ -452,6 +466,10 @@ func dangerOutlineDisabledColors(t gogui.Theme) gogui.ColorSet {
 // Enabled it is an error outline with an error label; disabled it keeps the
 // same button shape but goes fully neutral and inert.
 func dangerOutlineButton(t gogui.Theme, id, label string, disabled bool, onClick func(gogui.EventCtx)) gogui.View {
+	return dangerOutlineButtonA11Y(t, id, label, "", disabled, onClick)
+}
+
+func dangerOutlineButtonA11Y(t gogui.Theme, id, label, a11yLabel string, disabled bool, onClick func(gogui.EventCtx)) gogui.View {
 	style := t.TextStyleError
 	colors := dangerOutlineColors(t)
 	if disabled {
@@ -461,7 +479,8 @@ func dangerOutlineButton(t gogui.Theme, id, label string, disabled bool, onClick
 
 	return gogui.Button(gogui.ButtonCfg{
 		ID: id, Variant: gogui.ButtonSecondary, Sizing: gogui.FitFit,
-		Colors: colors, Disabled: disabled,
+		A11YCfg: gogui.A11YCfg{A11YLabel: a11yLabel},
+		Colors:  colors, Disabled: disabled,
 		Content: []gogui.View{gogui.Text(gogui.TextCfg{
 			Text: label, TextStyle: style, Sizing: gogui.FitFit,
 		})},
@@ -479,27 +498,32 @@ func editorCard(t gogui.Theme, app *App, floor float32) gogui.View {
 	disabled := app.busy || !canEdit(app.snap) || d.name == ""
 
 	rows := []gogui.View{
-		fieldGroup(t, "gui:edit:group:provider", "Provider", providerFields(t, d, disabled, floor)...),
+		fieldGroup(t, "gui:edit:group:provider", "Connection", providerFields(t, d, disabled, floor)...),
 		groupDivider(t, 1),
 		fieldGroup(t, "gui:edit:group:failover", "Failover", fallbackFields(t, app, d, disabled, floor)...),
 		groupDivider(t, 2),
 	}
+	rows = append(rows, filteringFields(t, d, disabled, floor)...)
+	rows = append(rows, groupDivider(t, 3))
 	rows = append(rows, cacheFields(t, d, disabled)...)
-	rows = append(rows, saveRow(d, disabled))
+	rows = append(rows, saveRow(t, app, d, disabled))
 
-	return card(t, "gui:card:editor", "Profile editor", rows)
+	title := "Profile editor"
+	if d.name != "" {
+		title = "Profile: " + d.name
+	}
+
+	return card(t, "gui:card:editor", title, rows)
 }
 
 // providerFields is the provider/variant/transport/identity block of the editor.
 func providerFields(t gogui.Theme, d profileDraft, disabled bool, floor float32) []gogui.View {
 	fields := []gogui.View{
 		formSelect(gogui.SelectCfg{
-			ID: "gui:edit:provider",
-			// The group heading above already reads "Provider", so this field
-			// carries no visible label; it is named for assistive tech only,
-			// the same way the rule-row upstream input is.
-			A11YCfg: gogui.A11YCfg{A11YLabel: "Provider"},
-			Options: providerOptions(), Selected: one(d.provider),
+			ID:       "gui:edit:provider",
+			Label:    "Provider",
+			Options:  providerOptions(),
+			Selected: one(d.provider),
 			Disabled: disabled, OnSelect: setDraftProvider,
 		}, floor),
 	}
@@ -560,6 +584,9 @@ func providerFields(t gogui.Theme, d profileDraft, disabled bool, floor float32)
 				updateDraft(ctx, func(d *profileDraft) { d.url = text })
 			},
 		}))
+		if msg := customURLError(d); msg != "" {
+			fields = append(fields, errorCaptionID(t, "gui:edit:url:error", msg))
+		}
 	}
 
 	return fields
@@ -578,7 +605,7 @@ func fallbackFields(t gogui.Theme, app *App, d profileDraft, disabled bool, floo
 
 	budgetDisabled := disabled || d.fallback == ""
 
-	return []gogui.View{
+	fields := []gogui.View{
 		formSelect(gogui.SelectCfg{
 			ID: "gui:edit:fallback", Label: "Fallback profile",
 			Options: options, Selected: []string{d.fallback},
@@ -603,9 +630,21 @@ func fallbackFields(t gogui.Theme, app *App, d profileDraft, disabled bool, floo
 				updateDraft(ctx, func(d *profileDraft) { d.fallbackTimeout = text })
 			},
 		}),
+	}
+	if d.fallback != "" {
+		if msg := secondsError("Failover after", d.failoverAfter); msg != "" {
+			fields = append(fields, errorCaptionID(t, "gui:edit:failoverafter:error", msg))
+		}
+		if msg := secondsError("Fallback timeout", d.fallbackTimeout); msg != "" {
+			fields = append(fields, errorCaptionID(t, "gui:edit:fallbacktimeout:error", msg))
+		}
+	}
+	fields = append(fields,
 		caption(t, "Used when this profile's DNS servers time out or fail. It uses the fallback profile's servers and bootstrap addresses."),
 		caption(t, "How long this profile's servers get, retries included, before the fallback is used; the fallback servers then get their own total."),
-	}
+	)
+
+	return fields
 }
 
 // filteringFields is the filtering toggle and its block-response selector.  The
@@ -660,7 +699,13 @@ func cacheFields(t gogui.Theme, d profileDraft, disabled bool) []gogui.View {
 				updateDraft(ctx, func(d *profileDraft) { d.cacheSizeMB = text })
 			},
 		}),
-		bootstrapField(t, d, disabled),
+	}
+	if msg := cacheSizeError(d); msg != "" {
+		fields = append(fields, errorCaptionID(t, "gui:edit:cachesize:error", msg))
+	}
+	fields = append(fields, bootstrapField(t, d, disabled))
+	if msg := bootstrapError(d.bootstrap); msg != "" {
+		fields = append(fields, errorCaptionID(t, "gui:edit:bootstrap:error", msg))
 	}
 	if bootstrapStale(&d) {
 		fields = append(fields, captionID(t, "gui:edit:bootstrap:hint",
@@ -698,12 +743,15 @@ func bootstrapField(t gogui.Theme, d profileDraft, disabled bool) gogui.View {
 // the hierarchy reads: card title > group heading > field.  The fields keep one
 // uniform tight rhythm, and the card's dividers mark the boundaries.
 func fieldGroup(t gogui.Theme, id, title string, fields ...gogui.View) gogui.View {
-	content := []gogui.View{gogui.Text(gogui.TextCfg{
-		ID:        id,
-		Text:      title,
-		TextStyle: t.TextStyleLabel,
-		Sizing:    gogui.FillFit,
-	})}
+	content := []gogui.View{}
+	if title != "" {
+		content = append(content, gogui.Text(gogui.TextCfg{
+			ID:        id,
+			Text:      title,
+			TextStyle: t.TextStyleLabel,
+			Sizing:    gogui.FillFit,
+		}))
+	}
 	content = append(content, fields...)
 
 	return gogui.Column(gogui.ContainerCfg{
@@ -723,9 +771,19 @@ const saveButtonMinWidth float32 = 140
 // saveRow is the Save button, right-aligned to the field column.  Save is a
 // content-width button so the primary action reads as a button rather than a
 // full-column bar; any field annotation belongs beside its field, not here.
-func saveRow(d profileDraft, disabled bool) gogui.View {
-	return primaryActionRow("gui:profile:save", "Save", disabled,
-		func(ctx gogui.EventCtx) { runSaveProfile(ctx, d) })
+func saveRow(t gogui.Theme, app *App, d profileDraft, disabled bool) gogui.View {
+	above := []gogui.View{}
+	if app.draftEdited {
+		above = append(above, captionID(t, "gui:edit:dirty", "Unsaved changes"))
+	}
+	if errs := draftErrors(d); len(errs) > 0 {
+		disabled = true
+		above = append(above, errorCaptionID(t, "gui:edit:errors", strings.Join(errs, " ")))
+	}
+	disabled = disabled || !app.draftEdited
+
+	return primaryActionRow("gui:profile:save", actionLabel(actionSaveProfile), disabled,
+		func(ctx gogui.EventCtx) { runSaveProfile(ctx, d) }, above...)
 }
 
 // primaryActionRow is a right-aligned primary action button, optionally with
@@ -762,23 +820,33 @@ func primaryActionRow(id, label string, disabled bool, onClick func(gogui.EventC
 func listSection(t gogui.Theme, app *App, d profileDraft, disabled bool) gogui.View {
 	children := []gogui.View{}
 	if len(d.lists) == 0 {
-		children = append(children, caption(t, "No filter lists yet."))
+		children = append(children, caption(t, "No filter lists yet. Add a hosts file URL to block ads and trackers."))
 	}
 	for i := range d.lists {
 		children = append(children, listRow(t, d, i, disabled))
 	}
+
+	inputErr := listInputError(app.listInput)
+	addDisabled := disabled || strings.TrimSpace(app.listInput) == "" || inputErr != ""
 
 	// Add-by-URL: paste a URL and Add.  Only a new list carries its URL in
 	// full; existing lists are edited by index (SPEC §15.2).  The field and its
 	// button are one InputGroup, so the trailing control is attached to the
 	// field (no detached gap) and the pair shares the card's right edge.
 	children = append(children,
+		gogui.Text(gogui.TextCfg{
+			ID:        "gui:list:add:label",
+			Text:      "Filter list URL",
+			TextStyle: t.TextStyleLabel,
+			Sizing:    gogui.FillFit,
+		}),
 		gogui.InputGroup(gogui.InputGroupCfg{
 			ID:     "gui:list:add:row",
 			Sizing: gogui.FillFit,
 			Segments: []gogui.InputGroupSegment{
 				gogui.InputGroupInput(gogui.InputCfg{
 					ID: "gui:list:add:url", Sizing: gogui.FillFit,
+					A11YCfg:     gogui.A11YCfg{A11YLabel: "Filter list URL"},
 					Text:        app.listInput,
 					Placeholder: "https://example.com/hosts.txt",
 					Disabled:    disabled,
@@ -788,10 +856,15 @@ func listSection(t gogui.Theme, app *App, d profileDraft, disabled bool) gogui.V
 				}),
 				gogui.InputGroupButton(gogui.ButtonCfg{
 					ID: "gui:list:add", Variant: gogui.ButtonSecondary, Label: "Add list",
-					Sizing: gogui.FitFit, Disabled: disabled, OnClick: addList,
+					Sizing: gogui.FitFit, Disabled: addDisabled, OnClick: addList,
 				}),
 			},
 		}),
+	)
+	if inputErr != "" {
+		children = append(children, errorCaptionID(t, "gui:list:add:error", inputErr))
+	}
+	children = append(children,
 		gogui.Separator(gogui.SeparatorCfg{
 			ID:    "gui:lists:divider",
 			Color: t.ColorBorder,
@@ -829,9 +902,11 @@ func listRow(t gogui.Theme, d profileDraft, i int, disabled bool) gogui.View {
 			rowControlCluster(t,
 				gogui.Toggle(gogui.ToggleCfg{
 					ID: fmt.Sprintf("gui:list:%d:enable", i), Label: "Enabled",
+					A11YCfg:  gogui.A11YCfg{A11YLabel: toggleVerb(l.enabled) + " " + fallback(label, "filter list") + " filter list"},
 					Selected: l.enabled, Disabled: disabled, OnClick: listToggle(i),
 				}),
-				dangerOutlineButton(t, fmt.Sprintf("gui:list:%d:remove", i), "Remove",
+				dangerOutlineButtonA11Y(t, fmt.Sprintf("gui:list:%d:remove", i), "Remove",
+					"Remove "+fallback(label, "filter list")+" filter list",
 					disabled, removeList(i)),
 			),
 		},
@@ -850,6 +925,13 @@ func rowControlCluster(t gogui.Theme, toggle, remove gogui.View) gogui.View {
 		VAlign:     gogui.VAlignMiddle,
 		Content:    []gogui.View{toggle, remove},
 	})
+}
+
+func toggleVerb(on bool) string {
+	if on {
+		return "Disable"
+	}
+	return "Enable"
 }
 
 // refreshRow is the "Update filter lists" service action: it re-downloads the
@@ -891,7 +973,7 @@ func ruleSection(t gogui.Theme, d profileDraft, disabled bool) gogui.View {
 		caption(t, "*.example.com matches subdomains only; example.com matches the domain and its subdomains."),
 	}
 	if len(d.perDomain) == 0 {
-		children = append(children, caption(t, "No per-domain rules."))
+		children = append(children, caption(t, "No per-domain rules yet. Route specific domains to another server or bypass filtering."))
 	}
 	for i := range d.perDomain {
 		children = append(children, ruleRow(t, d, i, disabled))
@@ -942,11 +1024,10 @@ func addRuleDisabled(d profileDraft) (disabled bool) {
 // to type.
 //
 // The kind control is its own row: with only two options, the selected segment
-// names the target, so the "Rule type" and "Upstream" text labels the first cut
-// carried are gone.  The upstream input keeps the name "Upstream" for assistive
-// tech through its A11Y label rather than a visible label — a labelled Input
-// wraps label+field in a Column, so centring the toggle and remove against that
-// whole stack (VAlignMiddle) would leave them high of the field's centreline.
+// names the target, so the "Rule type" text label the first cut carried is
+// gone.  The upstream input carries a short visible label, and its row aligns
+// to the field bottom so the enable/remove cluster stays on the input rather
+// than the label+field stack.
 func ruleRow(t gogui.Theme, d profileDraft, i int, disabled bool) gogui.View {
 	r := d.perDomain[i]
 
@@ -955,76 +1036,60 @@ func ruleRow(t gogui.Theme, d profileDraft, i int, disabled bool) gogui.View {
 		kind = ruleKindBypass
 	}
 
-	// The target block follows the kind: an input for an upstream rule, a
-	// caption for a bypass rule.  Either way the enable/remove cluster sits
-	// beside it, so both controls keep working for both kinds and stay on the
-	// panel's inner right edge.
 	var target gogui.View
 	if r.bypass {
-		target = gogui.Row(gogui.ContainerCfg{
-			Sizing: gogui.FillFit, Spacing: gogui.SpacingMedium,
-			Padding: gogui.PaddingNone, SizeBorder: gogui.NoBorder,
-			VAlign: gogui.VAlignMiddle,
-			Content: []gogui.View{
-				caption(t, "Resolved by the system's normal DNS, not by Sigil DNS."),
-				ruleControls(t, i, r.enabled, disabled),
-			},
-		})
+		target = caption(t, "Resolved by the system's normal DNS, not by Sigil DNS.")
 	} else {
-		target = gogui.Row(gogui.ContainerCfg{
-			Sizing: gogui.FillFit, Spacing: gogui.SpacingMedium,
-			Padding: gogui.PaddingNone, SizeBorder: gogui.NoBorder,
-			VAlign: gogui.VAlignMiddle,
-			Content: []gogui.View{
-				gogui.Input(gogui.InputCfg{
-					ID:     fmt.Sprintf("gui:rule:%d:upstream", i),
-					Sizing: gogui.FillFit, Text: r.upstream,
-					Placeholder: "leave blank to keep", Disabled: disabled,
-					A11YCfg:       gogui.A11YCfg{A11YLabel: "Upstream"},
-					OnTextChanged: func(text string, ctx gogui.EventCtx) { setRuleUpstream(i, text, ctx) },
-				}),
-				ruleControls(t, i, r.enabled, disabled),
-			},
+		target = gogui.Input(gogui.InputCfg{
+			ID:     fmt.Sprintf("gui:rule:%d:upstream", i),
+			Label:  "Upstream server",
+			Sizing: gogui.FillFit, Text: r.upstream,
+			Placeholder: "leave blank to keep", Disabled: disabled,
+			OnTextChanged: func(text string, ctx gogui.EventCtx) { setRuleUpstream(i, text, ctx) },
 		})
 	}
 
+	content := []gogui.View{
+		gogui.Row(gogui.ContainerCfg{
+			Sizing: gogui.FillFit, Spacing: gogui.SpacingMedium,
+			Padding: gogui.PaddingNone, SizeBorder: gogui.NoBorder,
+			VAlign: gogui.VAlignMiddle,
+			Content: []gogui.View{
+				ruleTitle(t, i),
+				ruleControls(t, i, r.enabled, disabled),
+			},
+		}),
+		gogui.Input(gogui.InputCfg{
+			ID: fmt.Sprintf("gui:rule:%d:domains", i), Label: "Domains",
+			Sizing: gogui.FillFit, Text: r.domains,
+			Placeholder: "example.com, *.example.com", Disabled: disabled,
+			OnTextChanged: func(text string, ctx gogui.EventCtx) { setRuleDomains(i, text, ctx) },
+		}),
+		gogui.SegmentedControl(gogui.SegmentedControlCfg{
+			ID:     fmt.Sprintf("gui:rule:%d:kind", i),
+			Sizing: gogui.FillFit, Value: kind, Disabled: disabled,
+			Options: []gogui.SegmentOption{
+				gogui.NewSegmentOption("Upstream", ruleKindUpstream),
+				gogui.NewSegmentOption("Bypass", ruleKindBypass),
+			},
+			OnSelect: func(v string, ctx gogui.EventCtx) { setRuleType(i, v, ctx) },
+		}),
+		target,
+	}
+	if msg := ruleError(r); msg != "" {
+		content = append(content, errorCaptionID(t, fmt.Sprintf("gui:rule:%d:error", i), msg))
+	}
+
 	return gogui.Column(gogui.ContainerCfg{
-		ID:          fmt.Sprintf("gui:rule:%d", i),
-		Sizing:      gogui.FillFit,
-		Color:       t.ColorInterior,
-		ColorBorder: t.ColorBorder,
-		SizeBorder:  gogui.BorderThin,
-		Radius:      gogui.RadiusMedium,
-		Padding:     t.PaddingMedium,
-		Spacing:     gogui.SpacingSmall,
-		Content: []gogui.View{
-			ruleTitle(t, i),
-			gogui.Separator(gogui.SeparatorCfg{
-				ID:    fmt.Sprintf("gui:rule:%d:sep", i),
-				Color: t.ColorBorder,
-			}),
-			gogui.Input(gogui.InputCfg{
-				ID: fmt.Sprintf("gui:rule:%d:domains", i), Label: "Domains",
-				Sizing: gogui.FillFit, Text: r.domains,
-				Placeholder: "example.com, *.example.com", Disabled: disabled,
-				OnTextChanged: func(text string, ctx gogui.EventCtx) { setRuleDomains(i, text, ctx) },
-			}),
-			gogui.SegmentedControl(gogui.SegmentedControlCfg{
-				ID:     fmt.Sprintf("gui:rule:%d:kind", i),
-				Sizing: gogui.FillFit, Value: kind, Disabled: disabled,
-				Options: []gogui.SegmentOption{
-					gogui.NewSegmentOption("Upstream", ruleKindUpstream),
-					gogui.NewSegmentOption("Bypass", ruleKindBypass),
-				},
-				OnSelect: func(v string, ctx gogui.EventCtx) { setRuleType(i, v, ctx) },
-			}),
-			target,
-		},
+		ID:         fmt.Sprintf("gui:rule:%d", i),
+		Sizing:     gogui.FillFit,
+		Spacing:    gogui.SpacingSmall,
+		Padding:    gogui.PaddingNone,
+		SizeBorder: gogui.NoBorder,
+		Content:    content,
 	})
 }
 
-// ruleTitle is a rule panel's numbered header ("Rule 1"), so a stack of rules
-// is countable and each unit is named at a glance.
 func ruleTitle(t gogui.Theme, i int) gogui.View {
 	return gogui.Text(gogui.TextCfg{
 		ID:        fmt.Sprintf("gui:rule:%d:title", i),
@@ -1034,16 +1099,15 @@ func ruleTitle(t gogui.Theme, i int) gogui.View {
 	})
 }
 
-// ruleControls is the shared right-hand cluster of a rule row — an enable
-// toggle and a subordinate remove — identical for both rule kinds.
 func ruleControls(t gogui.Theme, i int, enabled, disabled bool) gogui.View {
 	return rowControlCluster(t,
 		gogui.Toggle(gogui.ToggleCfg{
 			ID: fmt.Sprintf("gui:rule:%d:enable", i), Label: "Enabled",
+			A11YCfg:  gogui.A11YCfg{A11YLabel: fmt.Sprintf("%s rule %d", toggleVerb(enabled), i+1)},
 			Selected: enabled, Disabled: disabled, OnClick: ruleToggle(i),
 		}),
-		dangerOutlineButton(t, fmt.Sprintf("gui:rule:%d:remove", i), "Remove",
-			disabled, removeRule(i)),
+		dangerOutlineButtonA11Y(t, fmt.Sprintf("gui:rule:%d:remove", i), "Remove",
+			fmt.Sprintf("Remove rule %d", i+1), disabled, removeRule(i)),
 	)
 }
 
@@ -1152,7 +1216,7 @@ func updateDraft(ctx gogui.EventCtx, fn func(*profileDraft)) {
 	app := gogui.State[App](ctx.Window)
 	fn(&app.draft)
 	app.seeded = true
-	app.draftEdited = true
+	app.draftEdited = !reflect.DeepEqual(app.draft, app.draftBase)
 	ctx.Window.InvalidateLayout()
 }
 
@@ -1200,6 +1264,7 @@ func setSelectedProfile(ctx gogui.EventCtx, vals []string) {
 	name := first(vals)
 	app.selected = name
 	app.draft = draftFromSummary(app.summary(), name)
+	app.draftBase = app.draft
 	app.listInput = ""
 	app.seeded = true
 	app.draftEdited = false
@@ -1221,14 +1286,14 @@ func setListInput(ctx gogui.EventCtx, text string) {
 func addList(ctx gogui.EventCtx) {
 	app := gogui.State[App](ctx.Window)
 	url := strings.TrimSpace(app.listInput)
-	if url == "" {
+	if url == "" || listInputError(url) != "" {
 		return
 	}
 
 	app.draft.lists = append(app.draft.lists, listDraft{url: url, enabled: true, idx: -1})
 	app.listInput = ""
 	app.seeded = true
-	app.draftEdited = true
+	app.draftEdited = !reflect.DeepEqual(app.draft, app.draftBase)
 	ctx.Window.InvalidateLayout()
 }
 
@@ -1359,11 +1424,18 @@ func setPage(ctx gogui.EventCtx, p pageKind) {
 
 // promptAddProfile asks for a name, then dispatches the add through the
 // elevated apply seam.
-func promptAddProfile(ctx gogui.EventCtx) {
+func promptAddProfile(ctx gogui.EventCtx) { promptAddProfileError(ctx, "", "") }
+
+func promptAddProfileError(ctx gogui.EventCtx, attempted, msg string) {
+	body := "Name the new profile."
+	if msg != "" {
+		body += "\n\n" + msg
+	}
 	ctx.Window.Dialog(gogui.DialogCfg{
 		DialogType: gogui.DialogPrompt,
 		Title:      "Add profile",
-		Body:       "Name the new profile.",
+		Body:       body,
+		Reply:      attempted,
 		FocusID:    "gui:profile:add:name",
 		OnReply:    func(reply string, w *gogui.Window) { addProfile(w, reply) },
 	})
@@ -1373,12 +1445,19 @@ func promptAddProfile(ctx gogui.EventCtx) {
 func promptRenameProfile(ctx gogui.EventCtx) {
 	app := gogui.State[App](ctx.Window)
 	current := selectedProfile(app)
+	promptRenameProfileError(ctx, current, current, "")
+}
 
+func promptRenameProfileError(ctx gogui.EventCtx, current, attempted, msg string) {
+	body := "Enter a new name for \"" + current + "\"."
+	if msg != "" {
+		body += "\n\n" + msg
+	}
 	ctx.Window.Dialog(gogui.DialogCfg{
 		DialogType: gogui.DialogPrompt,
 		Title:      "Rename profile",
-		Body:       "Enter a new name for \"" + current + "\".",
-		Reply:      current,
+		Body:       body,
+		Reply:      attempted,
 		FocusID:    "gui:profile:rename:name",
 		OnReply:    func(reply string, w *gogui.Window) { renameProfile(w, current, reply) },
 	})
@@ -1401,8 +1480,15 @@ func confirmDeleteProfile(ctx gogui.EventCtx) {
 // addProfile dispatches an add for a trimmed, non-empty name.  The helper
 // rejects a duplicate; the list refreshes on the next poll.
 func addProfile(w *gogui.Window, name string) {
+	app := gogui.State[App](w)
 	name = strings.TrimSpace(name)
+	ctx := gogui.EventCtx{Window: w}
 	if name == "" {
+		promptAddProfileError(ctx, "", "Enter a profile name.")
+		return
+	}
+	if slices.Contains(app.profiles, name) {
+		promptAddProfileError(ctx, name, "A profile named \""+name+"\" already exists.")
 		return
 	}
 
@@ -1414,7 +1500,17 @@ func addProfile(w *gogui.Window, name string) {
 func renameProfile(w *gogui.Window, from, to string) {
 	app := gogui.State[App](w)
 	to = strings.TrimSpace(to)
-	if to == "" || to == from {
+	ctx := gogui.EventCtx{Window: w}
+	if to == "" {
+		promptRenameProfileError(ctx, from, "", "Enter a profile name.")
+		return
+	}
+	if to == from {
+		promptRenameProfileError(ctx, from, to, "Enter a different profile name.")
+		return
+	}
+	if slices.Contains(app.profiles, to) {
+		promptRenameProfileError(ctx, from, to, "A profile named \""+to+"\" already exists.")
 		return
 	}
 
@@ -1469,6 +1565,154 @@ func providerOptions() (opts []gogui.SelectOption) {
 	}
 
 	return opts
+}
+
+func pageTitle(t gogui.Theme, id, title string) gogui.View {
+	return gogui.Text(gogui.TextCfg{
+		ID:        id,
+		Text:      title,
+		TextStyle: t.TextStyleTitle,
+		Sizing:    gogui.FillFit,
+	})
+}
+
+func errorCaptionID(t gogui.Theme, id, text string) gogui.View {
+	style := t.TextStyleCaption
+	style.Color = t.TextStyleError.Color
+	return gogui.Text(gogui.TextCfg{
+		ID:        id,
+		Text:      text,
+		TextStyle: style,
+		Sizing:    gogui.FillFit,
+		Mode:      gogui.TextModeWrap,
+	})
+}
+
+func customURLError(d profileDraft) string {
+	if d.provider != providers.Custom {
+		return ""
+	}
+	raw := strings.TrimSpace(d.url)
+	if raw == "" {
+		return ""
+	}
+	if _, ok := providers.ProtocolForURL(raw); !ok {
+		return "Use an https, h3, tls, or quic URL."
+	}
+	return ""
+}
+
+func bootstrapError(raw string) string {
+	for _, part := range parseBootstrap(raw) {
+		if !config.ValidBootstrap(part) {
+			return "Use IP addresses, comma-separated."
+		}
+	}
+	return ""
+}
+
+func secondsError(label, raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	if parseSeconds(raw) == 0 {
+		return fmt.Sprintf("%s must be 1 to %d seconds.", label, config.MaxFailoverSeconds)
+	}
+	return ""
+}
+
+func cacheSizeError(d profileDraft) string {
+	if !d.cache {
+		return ""
+	}
+	raw := strings.TrimSpace(d.cacheSizeMB)
+	if raw == "" || parseMiB(raw) <= 0 {
+		return "Enter a cache size above 0 MiB."
+	}
+	return ""
+}
+
+func ruleError(r ruleDraft) string {
+	domains := strings.TrimSpace(r.domains)
+	if domains == "" {
+		return "Enter at least one domain."
+	}
+	for _, part := range strings.FieldsFunc(domains, func(c rune) bool {
+		return c == ',' || c == ' ' || c == '\t' || c == '\n'
+	}) {
+		if err := config.ValidDomain(part); err != nil {
+			return "Invalid domain: " + part
+		}
+	}
+	if !r.bypass {
+		up := strings.TrimSpace(r.upstream)
+		if up == "" {
+			if r.idx < 0 {
+				return "Enter an upstream server for a new rule."
+			}
+		} else {
+			for _, part := range parseBootstrap(up) {
+				if !config.ValidBootstrap(part) {
+					return "Upstream must be an IP address or IP:port."
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func draftErrors(d profileDraft) []string {
+	var errs []string
+	if msg := customURLError(d); msg != "" {
+		errs = append(errs, msg)
+	}
+	if msg := bootstrapError(d.bootstrap); msg != "" {
+		errs = append(errs, msg)
+	}
+	if d.fallback != "" {
+		if msg := secondsError("Failover after", d.failoverAfter); msg != "" {
+			errs = append(errs, msg)
+		}
+		if msg := secondsError("Fallback timeout", d.fallbackTimeout); msg != "" {
+			errs = append(errs, msg)
+		}
+	}
+	if msg := cacheSizeError(d); msg != "" {
+		errs = append(errs, msg)
+	}
+	for i, l := range d.lists {
+		if l.idx < 0 && config.ValidateListURL(l.url) != nil {
+			errs = append(errs, fmt.Sprintf("List %d URL is invalid.", i+1))
+		}
+	}
+	for i, r := range d.perDomain {
+		if msg := ruleError(r); msg != "" {
+			errs = append(errs, fmt.Sprintf("Rule %d: %s", i+1, msg))
+		}
+	}
+	return errs
+}
+
+func listInputError(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if config.ValidateListURL(raw) != nil {
+		return "Enter an https:// URL or a local file path."
+	}
+	return ""
+}
+
+func logPathError(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.IndexFunc(raw, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return "Enter a valid file path."
+	}
+	return ""
 }
 
 // providerLabel is a provider's human display name.

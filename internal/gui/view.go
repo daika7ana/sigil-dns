@@ -435,6 +435,7 @@ func aboutPage(t gogui.Theme, app *App, mark int) gogui.View {
 	}
 
 	return pageColumn("gui:about", []gogui.View{
+		pageTitle(t, "gui:page:title:about", "About"),
 		card(t, "gui:card:about", appName, identity),
 		card(t, "gui:card:aboutversion", "Version & license", versions),
 		updateCard(t, app),
@@ -488,19 +489,55 @@ func linkButton(t gogui.Theme, id, text, url string) gogui.View {
 // connection panel on top, then filtering, filter lists, and cache.  Every
 // value comes from the effective config summary (live, or the cached last-good
 // one while the service is stopped); an unverified source shows the hero alone.
-// The Start/Stop control lives in the Settings service card; the state badge
-// lives in the header.
+// The Start/Stop control lives in the header action and the Settings service
+// card; the state badge lives in the header.
 func statusPage(t gogui.Theme, app *App, windowWidth int) gogui.View {
-	v := statusVisualFor(app.snap, t)
-
-	// Trust gates the whole dashboard.  A verified source whose summary read
-	// has not landed yet still renders the cards, whose rows fall back to an em
-	// dash — only an unverified source shows the hero alone.
-	if !canEdit(app.snap) {
-		return pageColumn("gui:content", []gogui.View{statusHero(t, v, nil, nil, false)})
+	if snapshotLoading(app.snap) {
+		return statusLoading(t)
 	}
 
-	return pageColumn("gui:content", []gogui.View{statusDashboard(t, v, app, windowWidth)})
+	v := statusVisualFor(app.snap, t)
+	views := []gogui.View{pageTitle(t, "gui:page:title:status", "Status")}
+	if ps := powerStateFor(t, app); ps.note != "" {
+		views = append(views, captionID(t, "gui:status:power-note", ps.note))
+	}
+
+	// Trust gates the whole dashboard.  A verified source whose summary read
+	// has not landed yet still renders the cards, whose rows fall back to a
+	// placeholder value; only an unverified source shows the hero alone.
+	if !canEdit(app.snap) {
+		views = append(views, statusHero(t, app, v, nil, nil, false))
+		return pageColumn("gui:content", views)
+	}
+
+	views = append(views, statusDashboard(t, v, app, windowWidth))
+	return pageColumn("gui:content", views)
+}
+
+// snapshotLoading reports whether the first poll has not landed yet.  Every
+// real source read stamps updated, so a zero stamp with no payload is the
+// initial frame before any service data exists.
+func snapshotLoading(s snapshot) bool {
+	return s.updated.IsZero() && s.trust == trustUnverified &&
+		s.status == nil && s.summary == nil && s.info == nil &&
+		!s.running && !s.installed && s.scmState == ""
+}
+
+// statusLoading is the explicit first-frame state: it names what is pending
+// so the empty page is not mistaken for missing or failed data.
+func statusLoading(t gogui.Theme) gogui.View {
+	return pageColumn("gui:content", []gogui.View{
+		pageTitle(t, "gui:page:title:status", "Status"),
+		card(t, "gui:card:loading", "Loading status", []gogui.View{
+			gogui.Text(gogui.TextCfg{
+				ID:        "gui:status:loading",
+				Text:      "Waiting for the Sigil DNS service status. This view updates automatically.",
+				TextStyle: t.TextStyleSecondary,
+				Sizing:    gogui.FillFit,
+				Mode:      gogui.TextModeWrap,
+			}),
+		}),
+	})
 }
 
 // statusDashboard arranges the Status cards on one three-column grid.  Above
@@ -525,7 +562,7 @@ func statusDashboard(t gogui.Theme, v statusVisual, app *App, windowWidth int) g
 	// On a wide row both cards fill the row height, so hero and connection
 	// share one baseline even when one of them has more content.  The paired
 	// bottom cards always fill; the full-width cache card does not need to.
-	hero := statusHero(t, v, sum, leak, !stacked)
+	hero := statusHero(t, app, v, sum, leak, !stacked)
 	connection := connectionSection(sum, t, !stacked)
 	filtering := filteringSection(app, sum, t, true)
 	lists := filterListsSection(sum, t, true)
@@ -612,7 +649,7 @@ func fixedWidth(width float32, content gogui.View) gogui.View {
 // under them, and a shield illustration.  It carries every state's messaging;
 // the tint and pill follow the state's semantic colour, and the content is
 // centred vertically.
-func statusHero(t gogui.Theme, v statusVisual, sum *ipc.ConfigSummary, leak *ipc.LeakSummary, fill bool) gogui.View {
+func statusHero(t gogui.Theme, app *App, v statusVisual, sum *ipc.ConfigSummary, leak *ipc.LeakSummary, fill bool) gogui.View {
 	body := []gogui.View{
 		caption(t, "Active status"),
 		statusPill(t, v),
@@ -631,6 +668,9 @@ func statusHero(t gogui.Theme, v statusVisual, sum *ipc.ConfigSummary, leak *ipc
 	// chips overflows the hero body at the default width.
 	if pill := leakChip(t, leak); pill != nil {
 		body = append(body, pill)
+	}
+	if actions := heroActions(t, app, v, sum); actions != nil {
+		body = append(body, actions)
 	}
 
 	return gogui.Column(gogui.ContainerCfg{
@@ -662,6 +702,45 @@ func statusHero(t gogui.Theme, v statusVisual, sum *ipc.ConfigSummary, leak *ipc
 				},
 			}),
 		},
+	})
+}
+
+// heroActions keeps the temporary filtering pause on the Status hero; the
+// Start/Stop protection lifecycle control lives in the header and Settings only.
+func heroActions(t gogui.Theme, app *App, v statusVisual, sum *ipc.ConfigSummary) gogui.View {
+	if !canEdit(app.snap) || app.snap.trust == trustUnverified {
+		return nil
+	}
+	if (v.kind != kindRunning && v.kind != kindDegraded) ||
+		sum == nil || !sum.FilteringEnabled ||
+		app.snap.status == nil || app.snap.status.Stats == nil {
+		return nil
+	}
+	action := actionPauseFiltering
+	label := "Pause"
+	desc := "Pause filtering"
+	if _, paused := pauseRemaining(app.snap.status.Stats.PausedUntil, time.Now()); paused {
+		action = actionResumeFiltering
+		label = "Resume"
+		desc = "Resume filtering"
+	}
+	buttons := []gogui.View{gogui.Button(gogui.ButtonCfg{
+		ID: "gui:banner:pause", Variant: gogui.ButtonSecondary,
+		Label: label, A11YCfg: gogui.A11YCfg{A11YLabel: desc},
+		Sizing:   gogui.FitFit,
+		Disabled: app.busy,
+		Loading:  app.busy && app.busyAction == action,
+		OnClick:  func(ctx gogui.EventCtx) { runAction(ctx, action) },
+	})}
+
+	return gogui.Row(gogui.ContainerCfg{
+		ID:         "gui:banner:actions",
+		Sizing:     gogui.FitFit,
+		Spacing:    gogui.SpacingSmall,
+		Padding:    gogui.PaddingNone,
+		SizeBorder: gogui.NoBorder,
+		VAlign:     gogui.VAlignMiddle,
+		Content:    buttons,
 	})
 }
 
@@ -708,6 +787,7 @@ func statusPill(t gogui.Theme, v statusVisual) gogui.View {
 		Padding:     t.PaddingSmall,
 		Spacing:     gogui.SpacingSmall,
 		VAlign:      gogui.VAlignMiddle,
+		AmendLayout: opticalCenterCapText,
 		Content: []gogui.View{
 			statusIndicator(v),
 			gogui.Text(gogui.TextCfg{
@@ -782,7 +862,7 @@ func leakChip(t gogui.Theme, leak *ipc.LeakSummary) gogui.View {
 		return nil
 	}
 	if !leak.Open {
-		return chipTint(t, "gui:banner:leak", "No DNS leak detected.",
+		return chipTint(t, "gui:banner:leak", "No DNS leak detected",
 			t.ColorPanel, t.ColorBorder, t.TextStyleCaption)
 	}
 
@@ -791,7 +871,7 @@ func leakChip(t gogui.Theme, leak *ipc.LeakSummary) gogui.View {
 	ink := t.TextStyleCaption
 	ink.Color = t.TextStyleWarning.Color
 
-	return chipTint(t, "gui:banner:leak", "DNS leak path open.",
+	return chipTint(t, "gui:banner:leak", "DNS leak path open",
 		overPanel(t, t.ColorWarningSubtle), t.TextStyleWarning.Color.WithOpacity(0.35), ink)
 }
 
@@ -813,7 +893,8 @@ func chipTint(t gogui.Theme, id, label string, fill, edge gogui.Color, ink gogui
 		ID: id, Sizing: gogui.FitFit, MinHeight: 26,
 		Color: fill, ColorBorder: edge, SizeBorder: gogui.BorderThin,
 		Radius: gogui.RadiusPx(13), Padding: gogui.PaddingSmall,
-		VAlign: gogui.VAlignMiddle,
+		VAlign:      gogui.VAlignMiddle,
+		AmendLayout: opticalCenterCapText,
 		Content: []gogui.View{
 			gogui.Text(gogui.TextCfg{
 				ID:        textID,
@@ -824,6 +905,23 @@ func chipTint(t gogui.Theme, id, label string, fill, edge gogui.Color, ink gogui
 			}),
 		},
 	})
+}
+
+// opticalCenterCapText shifts every label down by the face's cap rise, using
+// the same offset for descender and non-descender labels so a row of pills
+// keeps one baseline.
+func opticalCenterCapText(ctx gogui.EventCtx) {
+	if ctx.Layout == nil {
+		return
+	}
+	const capRiseRatio = 0.0886
+	for i := range ctx.Layout.Children {
+		txt := ctx.Layout.Children[i].Shape
+		if txt == nil || txt.TC == nil || txt.TC.TextStyle == nil || txt.TC.TextStyle.Size <= 0 {
+			continue
+		}
+		txt.Y += txt.TC.TextStyle.Size * capRiseRatio
+	}
 }
 
 // protocolChip shortens a transport for a chip.  It keeps the DTO value as the
@@ -890,9 +988,6 @@ func filteringSection(app *App, sum *ipc.ConfigSummary, t gogui.Theme, fill bool
 		stats = app.snap.status.Stats
 	}
 	rows = append(rows, filteringStatsRow(t, stats))
-	if ctl := pauseControl(t, app, sum); ctl != nil {
-		rows = append(rows, ctl)
-	}
 
 	return cardBoxSized(t, "gui:card:filtering", "Filtering", rows,
 		statusCardMinHeight, statusBoxSizing(fill))
@@ -943,41 +1038,6 @@ func groupDigits(n uint64) string {
 	return s
 }
 
-// pauseControl is the temporary filtering pause.  While a pause is active the
-// button becomes Resume, so filtering can be turned back on before the interval
-// ends; the auto-expiry stays the default.
-func pauseControl(t gogui.Theme, app *App, sum *ipc.ConfigSummary) gogui.View {
-	if !canEdit(app.snap) || !enabled(app.snap) || app.snap.status == nil || app.snap.status.Stats == nil {
-		return nil
-	}
-	if sum == nil || !sum.FilteringEnabled {
-		return nil
-	}
-
-	action := actionPauseFiltering
-	desc := fmt.Sprintf("Skips all filtering for %d minutes.", int(filteringPauseDuration/time.Minute))
-	if mins, paused := pauseRemaining(app.snap.status.Stats.PausedUntil, time.Now()); paused {
-		action = actionResumeFiltering
-		desc = fmt.Sprintf("Paused. Filtering resumes automatically in %d minutes.", mins)
-	}
-
-	label := actionLabel(action)
-	if app.busy && app.busyAction == action {
-		label = "Pausing\u2026"
-		if action == actionResumeFiltering {
-			label = "Resuming\u2026"
-		}
-	}
-
-	return settingRow(t, "Filtering pause", desc,
-		gogui.Button(gogui.ButtonCfg{
-			ID: "gui:filtering:toggle", Variant: actionVariant(action),
-			Label: label, Sizing: gogui.FitFit,
-			Disabled: app.busy,
-			OnClick:  func(ctx gogui.EventCtx) { runAction(ctx, action) },
-		}))
-}
-
 // pauseRemaining returns the whole minutes left in the pause (rounded up, so it
 // never reads "0 min" while still active) and whether the pause is active.
 func pauseRemaining(until *time.Time, now time.Time) (mins int, paused bool) {
@@ -1013,7 +1073,7 @@ func filterListsSection(sum *ipc.ConfigSummary, t gogui.Theme, fill bool) gogui.
 	case sum == nil:
 		rows = append(rows, kv(t, "Status", "—"))
 	case len(sum.Lists) == 0:
-		rows = append(rows, emptyCardBody(t, "No filter lists configured."))
+		rows = append(rows, emptyCardBody(t, "No filter lists configured. Add one in Lists & rules."))
 	default:
 		for _, l := range sum.Lists {
 			rows = append(rows, filterListRow(t, fallback(l.Host, "(list)"), l.Enabled))
@@ -1129,21 +1189,17 @@ func header(t gogui.Theme, app *App, mark int) gogui.View {
 	ps := powerStateFor(t, app)
 
 	caption := updatedText(app)
-	switch {
-	case app.busy:
-		caption = app.busyNote
-	case ps.note != "":
-		caption = ps.note
-	}
 
 	controls := []gogui.View{}
 	if ps.action != "" {
 		action := ps.action
 		controls = append(controls, gogui.Button(gogui.ButtonCfg{
-			ID:      "gui:action:" + string(action),
-			Variant: actionVariant(action),
-			Label:   actionLabel(action),
-			OnClick: func(ctx gogui.EventCtx) { runAction(ctx, action) },
+			ID:       "gui:action:" + string(action),
+			Variant:  actionVariant(action),
+			Label:    actionLabel(action),
+			Disabled: app.busy,
+			Loading:  app.busy && app.busyAction == action,
+			OnClick:  func(ctx gogui.EventCtx) { runPowerAction(ctx, action) },
 		}))
 	}
 
@@ -1191,6 +1247,7 @@ func brand(t gogui.Theme, app *App, caption string, mark int) gogui.View {
 								TextStyle: t.TextStyleTitle,
 								Sizing:    gogui.FitFit,
 							}),
+							statusShieldGlyph(statusVisualFor(app.snap, t)),
 							serviceBadge(app.snap),
 						},
 					}),
@@ -1239,11 +1296,19 @@ func powerStateFor(t gogui.Theme, app *App) powerState {
 
 // successButtonColors paints a button in the theme's success tone.  The toolkit
 // has no success variant, so every slot is stated: a Primary button would pair
-// the green fill with the accent border and hover.
+// the green fill with the accent border and hover.  Hover and press darken the
+// green; the focus border uses the on-accent contrast color so the ring stays
+// visible against the green fill in both themes.
 func successButtonColors(t gogui.Theme) gogui.ColorSet {
 	g := t.Cfg.ColorSuccess
+	const step uint8 = 24
+	hover := g.Sub(gogui.RGBA(step, step, step, 0))
+	click := g.Sub(gogui.RGBA(2*step, 2*step, 2*step, 0))
 
-	return gogui.ColorSet{Base: g, Hover: g, Click: g, Focus: g, Border: g}
+	return gogui.ColorSet{
+		Base: g, Hover: hover, Click: click, Focus: g,
+		Border: g, BorderFocus: t.ColorTextOnAccent,
+	}
 }
 
 // disabledNeutralColors is an inert neutral control look: a theme "active"
@@ -1259,6 +1324,9 @@ func disabledNeutralColors(t gogui.Theme) gogui.ColorSet {
 // updatedText is the last-poll timestamp, folded into the header so it never
 // occupies a footer band.
 func updatedText(app *App) (s string) {
+	if snapshotLoading(app.snap) {
+		return "Loading status..."
+	}
 	if app.snap.updated.IsZero() {
 		return "Not updated yet"
 	}

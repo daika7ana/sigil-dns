@@ -148,11 +148,12 @@ type App struct {
 	// profiles is the selector's name list.  active is the active profile
 	// name, selected is the profile the editor is focused on, and draft is
 	// the editor buffer for the selected profile.
-	profiles []string
-	active   string
-	selected string
-	draft    profileDraft
-	seeded   bool
+	profiles  []string
+	active    string
+	selected  string
+	draft     profileDraft
+	draftBase profileDraft
+	seeded    bool
 	// draftEdited marks that the user changed the buffer after it was seeded,
 	// so a poll may reseed an untouched draft but a rename carries an edited
 	// one.
@@ -168,10 +169,16 @@ type App struct {
 	// pending edit.  logView is the cross-thread live-viewer control and
 	// logText is the tail the poller has read (written and read on the main
 	// thread only).
-	log       logDraft
-	logSeeded bool
-	logView   logViewCtl
-	logText   string
+	log            logDraft
+	logBase        logDraft
+	logSeeded      bool
+	logEdited      bool
+	logPending     bool
+	logView        logViewCtl
+	logText        string
+	logState       string
+	logStateDetail string
+	logStatePath   string
 
 	// cached is the last sanitized summary, persisted to gui.json so the
 	// editor still works while the service is stopped.  cachedRev is the
@@ -476,24 +483,40 @@ func startPoller(w *gogui.Window, src statusSource, refresh chan struct{}, lv *l
 
 		// tailLog appends newly written log bytes and posts them to the viewer.
 		// The reader keeps its offset, so a pause while unfocused catches up.
+		shownState := logStateNoPath
+		var shownDetail, shownPath string
 		tailLog := func() {
 			p := lv.path.Load()
-			if p == nil || !tail.read(*p, int(lv.interval.Load()), time.Now()) {
+			path := ""
+			if p != nil {
+				path = *p
+			}
+			interval := int(lv.interval.Load())
+			if lv.retry.Swap(false) {
+				tail.path = ""
+				tail.last = time.Time{}
+				if interval <= 0 {
+					interval = 1
+				}
+			}
+			changed := tail.read(path, interval, time.Now())
+			state, detail := tail.state, tail.detail
+			if !changed && state == shownState && detail == shownDetail && path == shownPath {
 				return
 			}
+			shownState, shownDetail, shownPath = state, detail, path
 			text := tail.text
 			w.QueueCommand(func(win *gogui.Window) {
 				a := gogui.State[App](win)
+				textChanged := a.logText != text
 				a.logText = text
-				// The viewer's text is declarative (Text: app.logText); only a
-				// layout rebuild re-reads it, so InvalidateRender alone never
-				// repaints it.  pinLogToBottom both asks for that rebuild and
-				// pins the box to the newest line.  Gated to the Logging page so
-				// other pages are not re-laid-out every tick.
-				if a.page == pageLogging {
+				a.logState = state
+				a.logStateDetail = detail
+				a.logStatePath = path
+				if textChanged && a.page == pageLogging {
 					pinLogToBottom(win)
 				} else {
-					win.InvalidateRender()
+					win.InvalidateLayout()
 				}
 			})
 		}
