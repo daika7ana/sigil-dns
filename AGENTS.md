@@ -146,8 +146,10 @@ tray host) · `logging`/`winacl`/`redact`/`version`/`health`.
 - **A running service always has interception on.** Service start always enables; the SCM
   state stays StartPending until recovery + enable succeed. Any startup/reload/drift
   failure stops the service instead of leaving it running with protection off. A stage-B
-  (upstream-only) health failure is retried for a bounded 10 s window first — a boot start
-  can beat the network — and a start that sees `SM_SHUTTINGDOWN` returns before enabling.
+  (upstream-only) health failure is retried for a bounded 10 s window during enable and
+  then warns and proceeds (never aborting an offline boot or auto-disabling during an
+  internet outage; only stage-A local-listener failures abort/auto-disable), and a start
+  that sees `SM_SHUTTINGDOWN` returns before enabling.
   A start that fails while a stop/shutdown request is already waiting is an aborted start:
   stop, exit 0, no SCM recovery actions (a genuine failure exits 1, except
   `ErrConfigUnavailable`).

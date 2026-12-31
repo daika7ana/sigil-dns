@@ -152,14 +152,16 @@ Strict order:
    abort and name the common owners (ICS/`SharedAccess`, a Docker backend,
    another resolver); the exact process is found with the manual recipe in
    docs/TROUBLESHOOTING.md.
-2. **Two-stage health check** (§9) — prove loopback→us, then prove upstream
-   (per family) with an uncached query. An upstream-only stage-B failure is
-   retried for a bounded window (§9): a boot start can beat the network, and an
-   ephemeral "no route yet" must not fail the start. Before the first enable of
-   each service start, and only after the listeners are accepted, enable waits
-   up to 8 s for an IPv4 default route: a cold boot beats DHCPv4, and
-   dnsproxy's lazy first upstream dial would otherwise pin the unroutable IPv6
-   address and stall. The wait is never a failure — enable proceeds
+2. **Two-stage health check** (§9) — prove loopback→us (stage A), then probe
+   upstream per family (stage B) with an uncached query. An upstream-only
+   stage-B failure is retried for a bounded window (§9): a boot start can beat
+   the network, and if the machine boots with no internet at all, enable warns
+   and proceeds once stage A has proven our listener is answering so
+   interception and filtering stay active across offline boots. Before the first
+   enable of each service start, and only after the listeners are accepted,
+   enable waits up to 8 s for an IPv4 default route: a cold boot beats DHCPv4,
+   and dnsproxy's lazy first upstream dial would otherwise pin the unroutable
+   IPv6 address and stall. The wait is never a failure — enable proceeds
    regardless.
 3. **Plain-DNS leak probe** (best-effort, Windows; runs **concurrently** with
    step 2 and is awaited before step 4 — bounded at 5 s, normally hidden behind
@@ -181,8 +183,9 @@ Strict order:
    of §4.1 (detect and warn, never fight), so the session keeps running with a
    warning instead of refusing to start.
 
-Never touch NRPT until the resolver is proven listening *and* forwarding. The
-"keep the user online" guarantee must not depend on rollback succeeding.
+Never touch NRPT until stage A proves our resolver is listening and answering
+loopback. Stage B (upstream reachability) is warning-only once stage A passes so
+an offline boot or temporary internet outage never drops protection.
 
 #### Deferred: interception from the logon screen
 
@@ -248,10 +251,13 @@ refresh (~90 min), MDM/Intune, VPN, and other DNS tools rewriting servers. Add:
 - a registry watcher (`RegNotifyChangeKeyValue` on
   `HKLM\...\Tcpip(6)\Parameters\Interfaces\*\NameServer`), and
 - a **45 s reconcile loop** comparing expected-vs-actual. After 3 consecutive
-  failed re-applies, or 3 consecutive failed resolver health probes, it
-  auto-disables and stops the service (never leave it running unprotected). If
-  the auto-disable itself fails, the resolver stays up and the loop keeps
-  retrying, because stopping would point DNS at a dead port.
+  failed re-applies, or 3 consecutive failed local-listener (stage-A) health
+  probes, it auto-disables and stops the service (never leave it running
+  unprotected). Upstream-only (stage-B) health failures — e.g. when the
+  internet goes down — warn and update the live health status without
+  disabling interception or stopping the service. If the auto-disable itself
+  fails, the resolver stays up and the loop keeps retrying, because stopping
+  would point DNS at a dead port.
   A successful re-apply also refreshes the persisted plain-DNS leak probe, so a
   changed adapter DNS configuration is reflected the next time interception is
   re-applied — but only then: a DHCP change alone leaves the rule intact and
@@ -567,10 +573,12 @@ docs/CONFIG.md.
   configuration error exits cleanly so the SCM does not restart a hopeless boot.
   A boot start can beat the network: the stage-B failure is retried for a
   bounded window (10 s from the first failure, 2 s apart) while the listener is
-  **ours** and only the upstream is unreachable, so an ephemeral "no route yet"
-  does not fail the start. The window opens on the first failure, so a slow
-  first attempt (upstream timing out rather than refusing) still gets a retry
-  before the start is declared failed. A foreign owner of :53 is never retried.
+  **ours** and only the upstream is unreachable. If the upstream is still
+  unreachable when the window expires (for example, booting with no internet),
+  enable warns, records the degraded health status, and proceeds so
+  interception and filtering stay active; the periodic health check clears the
+  degraded status once the upstream becomes reachable again. A foreign owner of
+  :53 (stage A) is never retried and always aborts.
   A start that observes the system already shutting down (`SM_SHUTTINGDOWN`)
   does not enable at all: it reports StopPending and exits 0, so an SCM restart
   racing a shutdown cannot leave a rule pointing at a resolver that is about to
@@ -593,8 +601,11 @@ docs/CONFIG.md.
   running instead of stranding DNS.
 - **Two-stage health check**: (a) query a random synthetic name **only our
   handler answers** (proves loopback→us, not "something on :53"); (b) query a
-  random uncached name **per upstream family** (proves upstream, catches
-  IPv6-dead-while-IPv4-ok). IPv6 failure alone warns; IPv4 failure aborts.
+  random uncached name **per upstream family** (probes upstream, catches
+  IPv6-dead-while-IPv4-ok and internet outages). Stage A failure aborts enable
+  and, after 3 consecutive post-enable failures, auto-disables. Stage B failure
+  warns and marks health degraded without aborting enable or disabling
+  protection.
 - **System-path verification**: the synthetic name is resolved **through the OS
   resolver** (not directly at our listener) and must return the probe
   addresses. Three attempts with a cache flush between them; the enable aborts

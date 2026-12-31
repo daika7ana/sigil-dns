@@ -98,6 +98,13 @@ type Lifecycle struct {
 	// Disable swaps the resolver.
 	resMu sync.RWMutex
 
+	// lastHealth holds the latest health result from Enable or periodic Health
+	// probes, overlaid onto Status while ModeOn so live upstream outages and
+	// recoveries surface without rewriting state.json.  upstreamDegraded tracks
+	// transition state so repeated offline probes do not spam warning logs.
+	lastHealth       atomic.Pointer[state.Health]
+	upstreamDegraded atomic.Bool
+
 	// pauseDuration is the filtering pause length.  It is a field so tests can
 	// shorten it; production keeps FilteringPauseDuration.
 	pauseDuration time.Duration
@@ -281,14 +288,28 @@ func (l *Lifecycle) Enable(ctx context.Context) (err error) {
 		}
 		hr = l.healthCheck(ctx, res)
 	}
-	if !hr.OK {
+	if ctx.Err() != nil {
+		_ = l.stopResolver(context.Background())
+
+		return ctx.Err()
+	}
+	if !hr.Ours {
 		_ = l.stopResolver(ctx)
 
 		return fmt.Errorf("health check failed: %s", hr.Detail)
 	}
+	if !hr.OK {
+		l.upstreamDegraded.Store(true)
+		l.logger.WarnContext(ctx, "upstream health check failed; enabling anyway", "detail", hr.Detail)
+	} else {
+		l.upstreamDegraded.Store(false)
+	}
 
 	// 4. Persist the atomic dirty marker.
 	lk := <-leakCh
+
+	sh := toStateHealth(hr)
+	l.lastHealth.Store(sh)
 
 	st := &state.State{
 		SchemaVersion: state.SchemaVersion,
@@ -296,7 +317,7 @@ func (l *Lifecycle) Enable(ctx context.Context) (err error) {
 		Intercept:     state.MechanismNRPT,
 		Dirty:         true,
 		Upstream:      strings.Join(l.upstreamsOrDefault(), ","),
-		Health:        toStateHealth(hr),
+		Health:        sh,
 		Bypass:        l.cfg.Bypass,
 		NameServers:   servers,
 	}
@@ -600,20 +621,53 @@ func (l *Lifecycle) Run(ctx context.Context) (err error) {
 	return l.stopResolver(context.Background())
 }
 
-// Status returns the persisted state, or state.ErrNoState.
-func (l *Lifecycle) Status() (st *state.State, err error) { return l.store.Load() }
+// Status returns the persisted state, or state.ErrNoState.  When interception
+// is on and a live health result has been recorded, it overlays the latest
+// health so upstream outages and recoveries appear without disk writes.
+func (l *Lifecycle) Status() (st *state.State, err error) {
+	st, err = l.store.Load()
+	if err != nil || st == nil {
+		return st, err
+	}
+	if st.Mode == state.ModeOn {
+		if h := l.lastHealth.Load(); h != nil {
+			cp := *h
+			st.Health = &cp
+		}
+	}
+
+	return st, nil
+}
 
 // Health runs the two-stage health check against the running resolver.  It
-// returns ErrNotRunning when no resolver is up, and an error carrying the
-// check detail when the listener is bound but cannot answer.
+// returns ErrNotRunning when no resolver is up, and an error only when stage A
+// fails (the local loopback listener is not ours or stopped answering).  A
+// stage-B failure (upstream unreachable, e.g. internet down) updates the live
+// health status and logs a warning without returning an error, so interception
+// and filtering stay enabled across network outages.
 func (l *Lifecycle) Health(ctx context.Context) error {
 	res := l.resolver()
 	if res == nil {
 		return ErrNotRunning
 	}
 
-	if hr := l.healthCheck(ctx, res); !hr.OK {
+	hr := l.healthCheck(ctx, res)
+	l.lastHealth.Store(toStateHealth(hr))
+
+	if !hr.Ours {
 		return fmt.Errorf("health check failed: %s", hr.Detail)
+	}
+	if !hr.OK {
+		if l.upstreamDegraded.CompareAndSwap(false, true) {
+			l.logger.WarnContext(ctx, "upstream health check failed; keeping protection enabled", "detail", hr.Detail)
+		} else {
+			l.logger.DebugContext(ctx, "upstream health check still failing", "detail", hr.Detail)
+		}
+
+		return nil
+	}
+	if l.upstreamDegraded.CompareAndSwap(true, false) {
+		l.logger.InfoContext(ctx, "upstream health check recovered", "detail", hr.Detail)
 	}
 
 	return nil
@@ -799,6 +853,8 @@ func (l *Lifecycle) stopResolver(ctx context.Context) (err error) {
 
 	err = res.Shutdown(ctx)
 	l.setResolver(nil)
+	l.lastHealth.Store(nil)
+	l.upstreamDegraded.Store(false)
 
 	return err
 }

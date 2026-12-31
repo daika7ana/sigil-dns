@@ -144,13 +144,14 @@ address:
   but the upstream does not. Causes: wrong upstream URL, no network yet, a
   firewall/IPS blocking 443/853, or a DoQ endpoint with UDP/853 blocked.
 
-Stage B runs per family. IPv6-upstream failure alone does **not** abort enabling
-(IPv4 is required; a dead IPv6 path is surfaced in the detail). If IPv4 is down,
-enabling aborts — but only after the stage-B failure has been retried for about
-10 s (2 s apart) while our listener is still the one answering, because a boot
-start can beat the network. Each retry logs `health check not ready;
-retrying`. A stage-A failure (a foreign owner of :53) is never retried; it fails
-at once.
+Stage B runs per family. Neither IPv6- nor IPv4-upstream failure aborts
+enabling: after retrying for about 10 s (2 s apart) while our listener is still
+the one answering (so a boot start that beats the network can settle), `enable`
+logs a warning, records the degraded health status, and keeps interception and
+filtering active. Once the upstream becomes reachable again, the periodic 45 s
+health check clears the degraded status automatically. A stage-A failure (a
+foreign owner of :53 or a broken local listener) is never retried and aborts at
+once.
 
 Quick manual check:
 
