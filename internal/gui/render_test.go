@@ -67,6 +67,25 @@ func TestStatusLayout(t *testing.T) {
 	}
 }
 
+// TestStatusLoadingState proves the first frame before any poll names what it
+// is waiting for instead of rendering an empty dashboard of placeholders.
+func TestStatusLoadingState(t *testing.T) {
+	app := &App{themePref: themeSystem, refresh: make(chan struct{}, 1)}
+	w, root := layoutFor(t, app, defaultWidth, defaultHeight)
+
+	loading := mustFindLayout(t, w, root, "gui:status:loading")
+	if got := loading.Shape.TC.Text; !strings.Contains(got, "Waiting for the Sigil DNS service status") {
+		t.Errorf("loading text = %q, want a clear waiting message", got)
+	}
+	if n := len(w.ResolveID("gui:status:grid")); n != 0 {
+		t.Errorf("status dashboard rendered %d grids while loading", n)
+	}
+	if !textSet(mustFindLayout(t, w, root, "gui:header"))["Loading status..."] {
+		t.Error("header does not say the status is loading")
+	}
+	assertNoFindings(t, w)
+}
+
 // TestStatusLongBootstrapFits proves an uncompressed IPv6 bootstrap address
 // stays inside the cache card instead of widening the dashboard and forcing a
 // horizontal scrollbar on the Status page.  The grid gives the card a fixed
@@ -125,8 +144,10 @@ func TestStatusFilteringStatsAndPause(t *testing.T) {
 			t.Errorf("nil stats: %s = %q, want an em dash", id, got)
 		}
 	}
-	if n := len(ew.ResolveID("gui:filtering:toggle")); n != 0 {
-		t.Errorf("pause control rendered without stats (%d)", n)
+	for _, id := range []string{"gui:banner:pause", "gui:filtering:toggle"} {
+		if n := len(ew.ResolveID(id)); n != 0 {
+			t.Errorf("%s rendered without stats (%d)", id, n)
+		}
 	}
 
 	// Running session with filtering on: the counters are real values and the
@@ -143,14 +164,12 @@ func TestStatusFilteringStatsAndPause(t *testing.T) {
 			t.Errorf("%s = %q, want %q", id, got, want)
 		}
 	}
-	assertDisabled(t, root, w, "gui:filtering:toggle", false)
-	if !textSet(mustFindLayout(t, w, root, "gui:filtering:toggle"))["Pause filtering"] {
-		t.Error(`pause control does not read "Pause filtering"`)
+	assertDisabled(t, root, w, "gui:banner:pause", false)
+	if !textSet(mustFindLayout(t, w, root, "gui:banner:pause"))["Pause"] {
+		t.Error(`pause control does not read "Pause"`)
 	}
-	// The copy must say the whole filter stage stops: hosts entries and
-	// $dnsrewrite mappings stop too, not just blocklist matches.
-	if !textSet(mustFindLayout(t, w, root, "gui:card:filtering"))["Skips all filtering for 15 minutes."] {
-		t.Error("unpaused card does not say all filtering stops")
+	if n := len(w.ResolveID("gui:filtering:toggle")); n != 0 {
+		t.Errorf("duplicate pause control rendered in Filtering card (%d)", n)
 	}
 
 	// The counters are a stat block, not another form row: the value leads its
@@ -171,46 +190,35 @@ func TestStatusFilteringStatsAndPause(t *testing.T) {
 	until := time.Now().Add(12 * time.Minute)
 	app.snap.status.Stats.PausedUntil = &until
 	pw, proot := layoutFor(t, app, defaultWidth, defaultHeight)
-	assertDisabled(t, proot, pw, "gui:filtering:toggle", false)
-	if !textSet(mustFindLayout(t, pw, proot, "gui:filtering:toggle"))["Resume filtering"] {
-		t.Error("paused control does not offer Resume filtering")
-	}
-	if !textSet(mustFindLayout(t, pw, proot, "gui:card:filtering"))["Paused. Filtering resumes automatically in 12 minutes."] {
-		t.Error("paused card does not show the remaining minutes")
+	assertDisabled(t, proot, pw, "gui:banner:pause", false)
+	if !textSet(mustFindLayout(t, pw, proot, "gui:banner:pause"))["Resume"] {
+		t.Error("paused hero control does not offer Resume")
 	}
 
-	// The control must still fit inside the card at the minimum width.
+	// The control must still fit inside the hero at the minimum width.
 	mw, mroot := layoutFor(t, app, minWidth, minHeight)
-	card := mustFindLayout(t, mw, mroot, "gui:card:filtering")
-	if !layoutContains(card, mustFindLayout(t, mw, mroot, "gui:filtering:toggle")) {
-		t.Error("pause control is outside the Filtering card at the minimum width")
+	banner := mustFindLayout(t, mw, mroot, "gui:banner")
+	if !layoutContains(banner, mustFindLayout(t, mw, mroot, "gui:banner:pause")) {
+		t.Error("pause control is outside the hero at the minimum width")
 	}
 	page := mustFindLayout(t, mw, mroot, "gui:content")
 	if ov, ok := mw.ScrollOverflowX(page.Shape.ID); !ok || ov > 0.5 {
 		t.Errorf("Status page has %.1f px of horizontal overflow at the minimum width (ok=%v)", ov, ok)
 	}
 
-	// An in-flight action also disables it, like every other control, and says
-	// which way it is going so the click is visibly acknowledged.
 	busy := statusApp()
 	busy.busy = true
 	busy.busyAction = actionPauseFiltering
 	busy.snap.status.Stats = &ipc.RuntimeStats{Queries: 1, Blocked: 0}
 	bw, broot := layoutFor(t, busy, defaultWidth, defaultHeight)
-	assertDisabled(t, broot, bw, "gui:filtering:toggle", true)
-	if !textSet(mustFindLayout(t, bw, broot, "gui:filtering:toggle"))["Pausing\u2026"] {
-		t.Error("in-flight pause does not read Pausing...")
-	}
+	assertDisabled(t, broot, bw, "gui:banner:pause", true)
 
 	pausedBusy := statusApp()
 	pausedBusy.busy = true
 	pausedBusy.busyAction = actionResumeFiltering
 	pausedBusy.snap.status.Stats = &ipc.RuntimeStats{Queries: 1, Blocked: 0, PausedUntil: &until}
 	rbw, rroot := layoutFor(t, pausedBusy, defaultWidth, defaultHeight)
-	assertDisabled(t, rroot, rbw, "gui:filtering:toggle", true)
-	if !textSet(mustFindLayout(t, rbw, rroot, "gui:filtering:toggle"))["Resuming\u2026"] {
-		t.Error("in-flight resume does not read Resuming...")
-	}
+	assertDisabled(t, rroot, rbw, "gui:banner:pause", true)
 }
 
 // TestStatusTrustGatesCards proves the whole dashboard is hidden only for an
@@ -288,7 +296,7 @@ func TestStatusLeakIndicator(t *testing.T) {
 		}
 
 		text := mustFindLayout(t, w, root, "gui:banner:leak:text")
-		const want = "DNS leak path open."
+		const want = "DNS leak path open"
 		if got := text.Shape.TC.Text; got != want {
 			t.Errorf("leak chip = %q, want %q", got, want)
 		}
@@ -334,7 +342,7 @@ func TestStatusLeakIndicator(t *testing.T) {
 		})
 		w, root := layoutFor(t, app, defaultWidth, defaultHeight)
 
-		const want = "DNS leak path open."
+		const want = "DNS leak path open"
 		got := mustFindLayout(t, w, root, "gui:banner:leak:text").Shape.TC.Text
 		if got != want {
 			t.Errorf("leak chip = %q, want %q", got, want)
@@ -352,7 +360,7 @@ func TestStatusLeakIndicator(t *testing.T) {
 		w, root := layoutFor(t, withLeak(&ipc.LeakSummary{Checked: true}), defaultWidth, defaultHeight)
 
 		text := mustFindLayout(t, w, root, "gui:banner:leak:text")
-		const want = "No DNS leak detected."
+		const want = "No DNS leak detected"
 		if got := text.Shape.TC.Text; got != want {
 			t.Errorf("closed chip = %q, want %q", got, want)
 		}
@@ -884,15 +892,10 @@ func TestStatusGridEqualColumnsWithStats(t *testing.T) {
 				}
 			}
 
-			pause := mustFindLayout(t, w, root, "gui:filtering:toggle")
-			contentRight := filtering.Shape.X + filtering.Shape.Width -
-				filtering.Shape.Padding.Right - filtering.Shape.SizeBorder
-			if absF(pause.Shape.X+pause.Shape.Width-contentRight) > 0.5 {
-				t.Errorf("pause control right %.1f != card content right %.1f",
-					pause.Shape.X+pause.Shape.Width, contentRight)
-			}
-			if !layoutContains(filtering, pause) {
-				t.Error("pause control is outside the Filtering card")
+			banner := mustFindLayout(t, w, root, "gui:banner")
+			pause := mustFindLayout(t, w, root, "gui:banner:pause")
+			if !layoutContains(banner, pause) {
+				t.Error("pause control is outside the hero")
 			}
 
 			page := mustFindLayout(t, w, root, "gui:content")
@@ -928,8 +931,8 @@ func TestStatusFilterListsEmptyState(t *testing.T) {
 			if !layoutContains(card, empty) {
 				t.Fatal("empty state is outside the Filter lists card")
 			}
-			if !textSet(empty)["No filter lists configured."] {
-				t.Error(`empty state does not read "No filter lists configured."`)
+			if !textSet(empty)["No filter lists configured. Add one in Lists & rules."] {
+				t.Error("empty state does not point to Lists & rules")
 			}
 			if n := countText(card, "—"); n != 0 {
 				t.Errorf("empty card still renders %d em-dash rows", n)
@@ -943,7 +946,7 @@ func TestStatusFilterListsEmptyState(t *testing.T) {
 
 // TestSettingsLayout proves the Settings page lays out the same way.
 func TestSettingsLayout(t *testing.T) {
-	ids := []string{"gui:card:service", "gui:card:tray", "gui:card:profiles", "gui:card:editor"}
+	ids := []string{"gui:card:service", "gui:card:profiles", "gui:card:editor", "gui:card:appearance", "gui:card:tray"}
 
 	for _, size := range []struct {
 		name string
@@ -964,7 +967,7 @@ func TestSettingsLayoutWhileStopped(t *testing.T) {
 	app.page = pageSettings
 
 	assertPageLayout(t, app, defaultWidth, defaultHeight,
-		[]string{"gui:card:service", "gui:card:tray", "gui:card:profiles", "gui:card:editor"})
+		[]string{"gui:card:service", "gui:card:profiles", "gui:card:editor", "gui:card:appearance", "gui:card:tray"})
 }
 
 // TestRulesLayout proves the Rules page lays out: both editor cards are
@@ -1083,7 +1086,6 @@ func TestRulesListSection(t *testing.T) {
 
 	for _, id := range []string{
 		"gui:edit:lists",
-		"gui:edit:filtering", "gui:edit:block",
 		"gui:list:0", "gui:list:1",
 		"gui:list:0:enable", "gui:list:0:remove",
 		"gui:list:1:enable", "gui:list:1:remove",
@@ -1094,12 +1096,9 @@ func TestRulesListSection(t *testing.T) {
 			t.Errorf("%s rendered %d times, want 1", id, n)
 		}
 	}
-
-	// Filtering is part of the list card, directly above the rows.
-	listsCard := mustFindLayout(t, w, root, "gui:card:lists")
 	for _, id := range []string{"gui:edit:filtering", "gui:edit:block"} {
-		if ly := mustFindLayout(t, w, root, id); !layoutContains(listsCard, ly) {
-			t.Errorf("%s is not inside the Filter lists card", id)
+		if n := len(w.ResolveID(id)); n != 0 {
+			t.Errorf("%s rendered %d times on Rules, want filtering on Settings", id, n)
 		}
 	}
 
@@ -1119,16 +1118,26 @@ func TestRulesListSection(t *testing.T) {
 	assertDisabled(t, root, w, "gui:lists:refresh", false)
 	assertNoFindings(t, w)
 
-	// The moved controls follow the Rules page's own gates.
-	off := rulesApp()
+}
+
+// TestFilteringLivesInEditor proves filtering fields moved into the Settings
+// profile editor and keep their own gates.
+func TestFilteringLivesInEditor(t *testing.T) {
+	off := settingsApp()
 	off.ensureDraft()
 	off.draft.filtering = false
 	off.seeded = true
 	ow := newSettingsWindow(t, off)
 	oroot := ow.TestRender(nil)
 	assertDisabled(t, oroot, ow, "gui:edit:block", true)
+	editor := mustFindLayout(t, ow, oroot, "gui:card:editor")
+	for _, id := range []string{"gui:edit:filtering", "gui:edit:block"} {
+		if ly := mustFindLayout(t, ow, oroot, id); !layoutContains(editor, ly) {
+			t.Errorf("%s is not inside the Profile editor card", id)
+		}
+	}
 
-	busy := rulesApp()
+	busy := settingsApp()
 	busy.ensureDraft()
 	busy.draft.name = "default"
 	busy.busy = true
@@ -1147,11 +1156,16 @@ func TestSettingsDropsMovedSections(t *testing.T) {
 	w.TestRender(nil)
 
 	for _, id := range []string{
-		"gui:edit:lists", "gui:edit:rules", "gui:edit:filtering", "gui:edit:block",
+		"gui:edit:lists", "gui:edit:rules",
 		"gui:rule:add", "gui:list:add",
 	} {
 		if n := len(w.ResolveID(id)); n != 0 {
-			t.Errorf("%s still renders on Settings (%d), want moved to Rules", id, n)
+			t.Errorf("%s still renders on Settings (%d), want on Rules", id, n)
+		}
+	}
+	for _, id := range []string{"gui:edit:filtering", "gui:edit:block"} {
+		if n := len(w.ResolveID(id)); n != 1 {
+			t.Errorf("%s rendered %d times on Settings, want 1 in the editor", id, n)
 		}
 	}
 }
@@ -1564,9 +1578,8 @@ func TestRemoveConfirm(t *testing.T) {
 	})
 }
 
-// TestRuleRowItemsCentred proves the Enabled toggle and the Remove button are
-// vertically centred on the upstream input's centreline: the labelled input's
-// label stack used to leave them pinned high.
+// TestRuleRowItemsCentred proves the Enabled toggle and Remove button are
+// vertically centred on the rule header row beside the rule number.
 func TestRuleRowItemsCentred(t *testing.T) {
 	app := rulesApp()
 	app.draft.name = "default"
@@ -1577,13 +1590,13 @@ func TestRuleRowItemsCentred(t *testing.T) {
 	w := newSettingsWindow(t, app)
 	root := w.TestRender(nil)
 
-	field := mustFindLayout(t, w, root, "gui:rule:0:upstream")
-	fieldCY := field.Shape.Y + field.Shape.Height/2
+	title := mustFindLayout(t, w, root, "gui:rule:0:title")
+	titleCY := title.Shape.Y + title.Shape.Height/2
 	for _, id := range []string{"gui:rule:0:enable", "gui:rule:0:remove"} {
 		ly := mustFindLayout(t, w, root, id)
 		cy := ly.Shape.Y + ly.Shape.Height/2
-		if absF(cy-fieldCY) > 1 {
-			t.Errorf("%s centre %.1f is not on the upstream field centre %.1f", id, cy, fieldCY)
+		if absF(cy-titleCY) > 2 {
+			t.Errorf("%s centre %.1f is not on the rule title centre %.1f", id, cy, titleCY)
 		}
 	}
 }
@@ -1720,7 +1733,7 @@ func TestRulesControlColumnsAligned(t *testing.T) {
 // TestRuleRowsArePaneled proves each rule is its own contained panel — a
 // hairline border and a numbered header above its fields — so a stack of rules
 // reads as distinct units rather than one undifferentiated column.
-func TestRuleRowsArePaneled(t *testing.T) {
+func TestRuleRowsAreCompact(t *testing.T) {
 	app := rulesApp()
 	app.draft.name = "default"
 	app.draft.perDomain = []ruleDraft{
@@ -1732,16 +1745,14 @@ func TestRuleRowsArePaneled(t *testing.T) {
 
 	w := newSettingsWindow(t, app)
 	root := w.TestRender(nil)
-	th := gogui.CurrentTheme()
 
 	for i, want := range []string{"Rule 1", "Rule 2"} {
-		panel := mustFindLayout(t, w, root, fmt.Sprintf("gui:rule:%d", i))
-		if panel.Shape.ColorBorder != th.ColorBorder || panel.Shape.SizeBorder == 0 {
-			t.Errorf("rule %d panel has no hairline border (color %v, size %.0f)",
-				i, panel.Shape.ColorBorder, panel.Shape.SizeBorder)
+		row := mustFindLayout(t, w, root, fmt.Sprintf("gui:rule:%d", i))
+		if row.Shape.SizeBorder != 0 || row.Shape.Color != (gogui.Color{}) {
+			t.Errorf("rule %d still renders as a bordered panel", i)
 		}
-		if !textSet(panel)[want] {
-			t.Errorf("rule %d panel does not carry its %q header", i, want)
+		if !textSet(row)[want] {
+			t.Errorf("rule %d row does not carry its %q header", i, want)
 		}
 
 		title := mustFindLayout(t, w, root, fmt.Sprintf("gui:rule:%d:title", i))
@@ -1750,12 +1761,6 @@ func TestRuleRowsArePaneled(t *testing.T) {
 			t.Errorf("rule %d header y=%.0f is not above its fields y=%.0f",
 				i, title.Shape.Y, domains.Shape.Y)
 		}
-	}
-
-	// Each panel carries its own separator so the header reads as a header, not
-	// as the first field.
-	if n := len(w.ResolveID("gui:rule:1:sep")); n != 1 {
-		t.Errorf("gui:rule:1:sep rendered %d times, want 1", n)
 	}
 	assertNoFindings(t, w)
 }
@@ -1883,15 +1888,15 @@ func TestSettingsOfflineNoticeWraps(t *testing.T) {
 	}
 }
 
-// TestStatusHasNoLifecycleControls proves a healthy Status page carries no
-// lifecycle controls — Start/Stop and Install/Uninstall live in Settings, and
-// the header's power control only appears when it has something to change — and
-// that the header shows the service state badge.
+// TestStatusHasNoLifecycleControls proves the Status page body carries no
+// Start/Stop protection control; the lifecycle lives in the header action and
+// the Settings service card.
 func TestStatusHasNoLifecycleControls(t *testing.T) {
 	w, root := layoutFor(t, statusApp(), defaultWidth, defaultHeight)
 
 	for _, id := range []string{
 		"gui:power",
+		"gui:banner:stop", "gui:banner:action",
 		"gui:action:enable", "gui:action:disable", "gui:action:restore",
 		"gui:service:install", "gui:service:uninstall",
 		"gui:service:start", "gui:service:stop",
@@ -1899,6 +1904,9 @@ func TestStatusHasNoLifecycleControls(t *testing.T) {
 		if len(w.ResolveID(id)) != 0 {
 			t.Errorf("Status page must not render %q", id)
 		}
+	}
+	if n := len(w.ResolveID("gui:action:service:stop")); n != 1 {
+		t.Errorf("header Stop protection control = %d, want 1", n)
 	}
 
 	// The SCM state badge sits in the header, beside the app name.
@@ -2094,8 +2102,8 @@ func findTextLayout(ly *gogui.Layout, label string) *gogui.Layout {
 	return nil
 }
 
-// TestBannerIndicatorCentred proves the status indicator is vertically centred
-// on the headline line inside the state pill.
+// TestBannerIndicatorCentred proves the status indicator sits on the optical
+// centre of the headline ink inside the state pill.
 func TestBannerIndicatorCentred(t *testing.T) {
 	w, root := layoutFor(t, statusApp(), defaultWidth, defaultHeight)
 
@@ -2104,6 +2112,9 @@ func TestBannerIndicatorCentred(t *testing.T) {
 
 	dotCY := dot.Shape.Y + dot.Shape.Height/2
 	headlineCY := headline.Shape.Y + headline.Shape.Height/2
+	if headlineCY-dotCY <= 0.5 {
+		t.Errorf("headline box centre %.1f was not shifted down for its optical centre", headlineCY-dotCY)
+	}
 	if absF(dotCY-headlineCY) > 2 {
 		t.Errorf("indicator centre %.1f is not on the headline centre %.1f", dotCY, headlineCY)
 	}
@@ -2130,7 +2141,7 @@ func TestHeroAligned(t *testing.T) {
 // TestToastAligned proves the toast's title and body share the same left inset.
 func TestToastAligned(t *testing.T) {
 	app := statusApp()
-	app.toast = &noticeMessage{kind: noticeError, title: "Could not enable protection", body: "Access denied while binding."}
+	app.toast = &noticeMessage{kind: noticeError, title: "Could not start protection", body: "Access denied while binding."}
 
 	w, root := layoutFor(t, app, defaultWidth, defaultHeight)
 
@@ -2175,7 +2186,7 @@ func TestToastLongTitleWraps(t *testing.T) {
 // stranded gap: it is just the title row, shorter than a toast with a body.
 func TestToastTitleOnly(t *testing.T) {
 	withBody := statusApp()
-	withBody.toast = &noticeMessage{kind: noticeSuccess, title: "Enabled", body: "Protection is on for every adapter."}
+	withBody.toast = &noticeMessage{kind: noticeSuccess, title: "Protection started", body: "Protection is on for every adapter."}
 	wb, rootb := layoutFor(t, withBody, defaultWidth, defaultHeight)
 	bodyToast := mustFindLayout(t, wb, rootb, "gui:toast")
 	if n := len(wb.ResolveID("gui:toast:body")); n != 1 {
@@ -2183,7 +2194,7 @@ func TestToastTitleOnly(t *testing.T) {
 	}
 
 	titleOnly := statusApp()
-	titleOnly.toast = &noticeMessage{kind: noticeSuccess, title: "Enabled"}
+	titleOnly.toast = &noticeMessage{kind: noticeSuccess, title: "Protection started"}
 	w, root := layoutFor(t, titleOnly, defaultWidth, defaultHeight)
 	toast := mustFindLayout(t, w, root, "gui:toast")
 
@@ -2219,10 +2230,10 @@ func TestServiceStartStopButton(t *testing.T) {
 		label    string
 		disabled bool
 	}{
-		{"running shows Stop", sampleSnapshot(), "gui:service:stop", "Stop", false},
-		{"stopped-installed shows Start", stoppedInstalledSnapshot(), "gui:service:start", "Start", false},
+		{"running shows Stop", sampleSnapshot(), "gui:service:stop", "Stop protection", false},
+		{"stopped-installed shows Start", stoppedInstalledSnapshot(), "gui:service:start", "Start protection", false},
 		{"not-installed shows neither", snapshot{trust: trustVerified, updated: time.Now()}, "", "", false},
-		{"unverified is disabled", snapshot{trust: trustUnverified, running: true, installed: true, updated: time.Now()}, "gui:service:start", "Start", true},
+		{"unverified is disabled", snapshot{trust: trustUnverified, running: true, installed: true, updated: time.Now()}, "gui:service:start", "Start protection", true},
 	}
 
 	for _, tt := range tests {
@@ -2378,6 +2389,31 @@ func TestServiceStartStopStyled(t *testing.T) {
 	}
 }
 
+// TestButtonStateColors proves the success button reacts to hover and press
+// and paints a focus border that contrasts with its green fill, and the danger
+// outline has a distinct pressed state.
+func TestButtonStateColors(t *testing.T) {
+	for _, th := range []gogui.Theme{
+		windowsTheme("windows", gogui.ThemeLight),
+		windowsTheme("windows-dark", gogui.ThemeDark),
+	} {
+		cs := successButtonColors(th)
+		if cs.Hover.Eq(cs.Base) || cs.Click.Eq(cs.Base) || cs.Click.Eq(cs.Hover) {
+			t.Errorf("success button states are flat: base=%v hover=%v click=%v",
+				cs.Base, cs.Hover, cs.Click)
+		}
+		if !cs.BorderFocus.IsSet() || cs.BorderFocus.Eq(cs.Base) {
+			t.Errorf("success button focus border %v does not contrast with fill %v",
+				cs.BorderFocus, cs.Base)
+		}
+
+		danger := dangerOutlineColors(th)
+		if danger.Click.Eq(danger.Hover) {
+			t.Errorf("danger outline pressed state matches hover: %v", danger.Click)
+		}
+	}
+}
+
 // TestCardRowsCompact proves the label/value rows carry no container padding:
 // each body row is only as tall as its content, so a two-row card reads as a
 // list rather than a stack of padded blocks.
@@ -2500,10 +2536,9 @@ func TestDropdownPopupsWide(t *testing.T) {
 		}
 	}
 
-	// The Block response select lives on the Rules page now, but it uses the
-	// same floor: its popup is the same wide menu.
+	// The Block response select shares the same floor inside the editor card.
 	rw := gogui.NewTestWindow(t, gogui.WindowCfg{
-		Width: defaultWidth, Height: 2400, State: rulesApp(),
+		Width: defaultWidth, Height: 2400, State: settingsApp(),
 	})
 	rw.SetView(view)
 	rw.TestRender(nil)
@@ -2627,7 +2662,6 @@ func TestRulesRightEdgesAlign(t *testing.T) {
 			innerRight := card.Shape.X + card.Shape.Width - card.Shape.Padding.Right - card.Shape.SizeBorder
 
 			for _, id := range []string{
-				"gui:edit:filtering",
 				"gui:list:0:remove", "gui:list:1:remove",
 				"gui:list:add:row", "gui:lists:refresh",
 			} {
@@ -2635,10 +2669,6 @@ func TestRulesRightEdgesAlign(t *testing.T) {
 				if r := ly.Shape.X + ly.Shape.Width; absF(r-innerRight) > 0.5 {
 					t.Errorf("%s right %.1f != card inner right %.1f", id, r, innerRight)
 				}
-			}
-
-			if !textSet(card)["Blocks domains on the enabled filter lists below."] {
-				t.Error("filtering switch is missing its descriptor")
 			}
 
 			field := mustFindLayout(t, w, root, "gui:list:add:url")
@@ -2742,7 +2772,7 @@ func TestToastLayout(t *testing.T) {
 // TestToastDismissClears proves the close button clears the toast.
 func TestToastDismissClears(t *testing.T) {
 	app := statusApp()
-	app.toast = &noticeMessage{kind: noticeSuccess, title: "Enabled"}
+	app.toast = &noticeMessage{kind: noticeSuccess, title: "Protection started"}
 
 	w := gogui.NewTestWindow(t, gogui.WindowCfg{
 		Width: defaultWidth, Height: defaultHeight, State: app,
@@ -2776,7 +2806,7 @@ func TestToastAutoDismiss(t *testing.T) {
 	w.SetView(view)
 	w.TestRender(nil)
 
-	app.showToast(w, noticeMessage{kind: noticeSuccess, title: "Enabled"})
+	app.showToast(w, noticeMessage{kind: noticeSuccess, title: "Protection started"})
 	w.TestRender(nil)
 	if n := len(w.ResolveID("gui:toast")); n == 0 {
 		t.Fatal("toast not shown")

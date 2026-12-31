@@ -142,7 +142,7 @@ func listDrafts(seeded []ipc.ListSummary) (out []listDraft) {
 // ruleDrafts maps per-domain summaries into editable rows.  The upstream is
 // never seeded: the editor never reads a stored target, and a blank input means
 // "keep" (SPEC §15.2).  Only the bypass flag is seeded, so a rule's kind is
-// carried into the editor (and into draftDirty's comparison).  Each row keeps
+// carried into the editor (and into the draft baseline comparison).  Each row keeps
 // its original index so a kept rule's target is inherited by that index, not by
 // its position in the edited list.
 func ruleDrafts(rules []ipc.PerDomainSummary) (out []ruleDraft) {

@@ -64,7 +64,17 @@ type logDraft struct {
 type logViewCtl struct {
 	interval atomic.Int32
 	path     atomic.Pointer[string]
+	retry    atomic.Bool
 }
+
+const (
+	logStateIdle       = ""
+	logStateWatching   = "watching"
+	logStateNoPath     = "noPath"
+	logStateRefreshOff = "refreshOff"
+	logStateNotFound   = "notFound"
+	logStateError      = "error"
+)
 
 // logTail is the incremental reader behind the viewer.  It remembers the byte
 // offset it has already shown and appends only the bytes written since, so a
@@ -74,6 +84,8 @@ type logTail struct {
 	text   string
 	offset int64
 	last   time.Time
+	state  string
+	detail string
 }
 
 // read appends the bytes written to path since the previous read.  interval is
@@ -82,7 +94,20 @@ type logTail struct {
 // changed.  A file that shrank (rotated away) restarts from the top; a missing
 // or unreadable file leaves the tail untouched.
 func (t *logTail) read(path string, interval int, now time.Time) (changed bool) {
-	if path == "" || interval <= 0 {
+	if path == "" {
+		t.state = logStateNoPath
+		t.detail = ""
+		if t.path != "" || t.text != "" || t.offset != 0 {
+			t.path = ""
+			t.offset = 0
+			t.text = ""
+			return true
+		}
+		return false
+	}
+	if interval <= 0 {
+		t.state = logStateRefreshOff
+		t.detail = ""
 		return false
 	}
 	if now.Sub(t.last) < time.Duration(interval)*time.Second {
@@ -98,22 +123,39 @@ func (t *logTail) read(path string, interval int, now time.Time) (changed bool) 
 
 	f, err := os.Open(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			t.state = logStateNotFound
+			t.detail = ""
+			if t.text != "" || t.offset != 0 {
+				t.text = ""
+				t.offset = 0
+				return true
+			}
+			return false
+		}
+		t.state = logStateError
+		t.detail = err.Error()
 		return false
 	}
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
+		t.state = logStateError
+		t.detail = err.Error()
 		return false
 	}
 
 	size := info.Size()
-	if size < t.offset {
+	reset := size < t.offset
+	if reset {
 		t.offset = 0
 		t.text = ""
 	}
 	if size == t.offset {
-		return false
+		t.state = logStateWatching
+		t.detail = ""
+		return reset
 	}
 
 	// Never allocate the whole file: on a first read, or after a long pause,
@@ -127,6 +169,8 @@ func (t *logTail) read(path string, interval int, now time.Time) (changed bool) 
 	buf := make([]byte, size-start)
 	n, _ := f.ReadAt(buf, start)
 	if n <= 0 {
+		t.state = logStateWatching
+		t.detail = ""
 		return false
 	}
 	chunk := buf[:n]
@@ -137,6 +181,8 @@ func (t *logTail) read(path string, interval int, now time.Time) (changed bool) 
 	}
 	t.offset = start + int64(n)
 	t.text = capTail(t.text + string(chunk))
+	t.state = logStateWatching
+	t.detail = ""
 
 	return true
 }
@@ -165,6 +211,7 @@ func loggingPage(t gogui.Theme, app *App, windowWidth int) gogui.View {
 	floor := selectFloor(windowWidth)
 
 	content := withEditNotice(t, app, nil)
+	content = append(content, pageTitle(t, "gui:page:title:logging", "Logging"))
 	content = append(content,
 		logConfigCard(t, app, floor),
 		logViewCard(t, app),
@@ -178,11 +225,36 @@ func loggingPage(t gogui.Theme, app *App, windowWidth int) gogui.View {
 func logConfigCard(t gogui.Theme, app *App, floor float32) gogui.View {
 	d := app.log
 	disabled := app.busy || !canEdit(app.snap)
+	fileFields := []gogui.View{
+		gogui.InputGroup(gogui.InputGroupCfg{
+			ID:     "gui:log:pathrow",
+			Sizing: gogui.FillFit,
+			Segments: []gogui.InputGroupSegment{
+				gogui.InputGroupInput(gogui.InputCfg{
+					ID: "gui:log:path", Sizing: gogui.FillFit,
+					A11YCfg:       gogui.A11YCfg{A11YLabel: "Log file path"},
+					Text:          d.path,
+					Placeholder:   defaultPathHint(app),
+					Disabled:      disabled,
+					OnTextChanged: func(text string, ctx gogui.EventCtx) { setLogPathText(ctx, text) },
+				}),
+				gogui.InputGroupButton(gogui.ButtonCfg{
+					ID: "gui:log:browse", Variant: gogui.ButtonSecondary, Label: "Browse",
+					Sizing: gogui.FitFit, Disabled: disabled, OnClick: browseLogPath,
+				}),
+			},
+		}),
+		caption(t, "Leave blank to use the default location."),
+	}
+	if msg := logPathError(d.path); msg != "" {
+		fileFields = append(fileFields, errorCaptionID(t, "gui:log:path:error", msg))
+	}
 
 	return card(t, "gui:card:logcfg", "Logging", []gogui.View{
-		fieldGroup(t, "gui:log:group:level", "Level",
+		fieldGroup(t, "gui:log:group:level", "",
 			formSelect(gogui.SelectCfg{
 				ID:      "gui:log:level",
+				Label:   "Level",
 				Options: logLevelOptions(), Selected: one(d.level),
 				Disabled: disabled,
 				OnSelect: func(vals []string, ctx gogui.EventCtx) { setLogLevel(ctx, vals) },
@@ -193,26 +265,8 @@ func logConfigCard(t gogui.Theme, app *App, floor float32) gogui.View {
 			ID:    "gui:log:divider:1",
 			Color: t.ColorBorder,
 		}),
-		fieldGroup(t, "gui:log:group:file", "File",
-			gogui.InputGroup(gogui.InputGroupCfg{
-				ID:     "gui:log:pathrow",
-				Sizing: gogui.FillFit,
-				Segments: []gogui.InputGroupSegment{
-					gogui.InputGroupInput(gogui.InputCfg{
-						ID: "gui:log:path", Sizing: gogui.FillFit,
-						Text: d.path, Placeholder: defaultPathHint(app),
-						Disabled:      disabled,
-						OnTextChanged: func(text string, ctx gogui.EventCtx) { setLogPathText(ctx, text) },
-					}),
-					gogui.InputGroupButton(gogui.ButtonCfg{
-						ID: "gui:log:browse", Variant: gogui.ButtonSecondary, Label: "Browse",
-						Sizing: gogui.FitFit, Disabled: disabled, OnClick: browseLogPath,
-					}),
-				},
-			}),
-			caption(t, "Leave blank to use the default location."),
-		),
-		logApplyRow(t, disabled),
+		fieldGroup(t, "gui:log:group:file", "File", fileFields...),
+		logApplyRow(t, app, disabled),
 	})
 }
 
@@ -220,9 +274,15 @@ func logConfigCard(t gogui.Theme, app *App, floor float32) gogui.View {
 // caption is deliberate and sits ABOVE the button: a log change is saved
 // immediately but the service only picks it up on its next start (LOGGING_PLAN
 // §1.6), so the note reads before the action.
-func logApplyRow(t gogui.Theme, disabled bool) gogui.View {
-	return primaryActionRow("gui:log:apply", "Apply", disabled, runApplyLog,
-		logInfoNote(t, "Takes effect on next service start."))
+func logApplyRow(t gogui.Theme, app *App, disabled bool) gogui.View {
+	note := "Takes effect on next service start."
+	if app.logPending {
+		note = "Saved. Restart the service to apply the new logging settings."
+	}
+	disabled = disabled || !app.logEdited || logPathError(app.log.path) != ""
+
+	return primaryActionRow("gui:log:apply", actionLabel(actionSaveLog), disabled, runApplyLog,
+		logInfoNote(t, note))
 }
 
 // logInfoNote is a compact single-line inline note: a thin leading info-accent
@@ -255,6 +315,7 @@ func logInfoNote(t gogui.Theme, text string) gogui.View {
 func logViewCard(t gogui.Theme, app *App) gogui.View {
 	return card(t, "gui:card:logview", "Live log", []gogui.View{
 		logRefreshRow(t, app),
+		logViewerState(t, app),
 		gogui.Input(gogui.InputCfg{
 			// FillFixed (fill width, Fixed height) is what actually clamps the
 			// box: a Fixed height pins Min = Max = Height, so the viewer stays
@@ -262,12 +323,84 @@ func logViewCard(t gogui.Theme, app *App) gogui.View {
 			// height is content-summed by the layout pass and ignores the stated
 			// Height, so the box grew with the log.
 			ID: logViewID, Sizing: gogui.FillFixed, Height: logViewerHeight,
-			Mode: gogui.InputMultiline, Scrollable: true, ReadOnly: true,
+			A11YCfg:    gogui.A11YCfg{A11YLabel: "Live log"},
+			Mode:       gogui.InputMultiline,
+			Scrollable: true, ReadOnly: true,
 			TextStyle: t.TextStyleCodeSmall,
 			Text:      app.logText, Placeholder: "No log output yet.",
 		}),
 		logActionsRow(t, app),
 	})
+}
+
+// logViewerState names what the viewer is doing so a blank box is never
+// confused with a working tail.
+func logViewerState(t gogui.Theme, app *App) gogui.View {
+	path := app.logStatePath
+	if eff := app.effectiveLogPath(); eff != "" {
+		path = eff
+	}
+	levelOff := false
+	if sum := app.summary(); sum != nil && strings.EqualFold(sum.LogLevel, config.LogLevelOff) {
+		levelOff = true
+	}
+
+	text := ""
+	switch app.logState {
+	case logStateIdle:
+		if path == "" {
+			text = "No log file path is set. Choose a level and file path above."
+		} else {
+			text = "Waiting for log data."
+		}
+	case logStateNoPath:
+		text = "No log file path is set. Choose a level and file path above."
+	case logStateRefreshOff:
+		text = "Refresh is off. Set the refresh interval above 0 to watch the log."
+	case logStateNotFound:
+		text = "File not found: " + fallback(path, "the configured path") + ". It appears after the service writes its first entry."
+	case logStateError:
+		text = "Could not read " + fallback(path, "the log file") + ": " + fallback(app.logStateDetail, "unknown error") + "."
+	case logStateWatching:
+		text = "Watching " + fallback(path, "the log file") + "."
+	default:
+		text = "Waiting for log data."
+	}
+	if levelOff {
+		text = "Logging is off. " + text
+	}
+
+	children := []gogui.View{
+		gogui.Text(gogui.TextCfg{
+			ID:        "gui:log:view:state",
+			Text:      text,
+			TextStyle: t.TextStyleSecondary,
+			Sizing:    gogui.FillFit,
+			Mode:      gogui.TextModeWrap,
+		}),
+	}
+	if app.logState == logStateNotFound || app.logState == logStateError {
+		children = append(children, gogui.Button(gogui.ButtonCfg{
+			ID: "gui:log:retry", Variant: gogui.ButtonSecondary, Label: "Retry",
+			Sizing: gogui.FitFit, OnClick: retryLog,
+		}))
+	}
+
+	return gogui.Row(gogui.ContainerCfg{
+		ID:         "gui:log:view:staterow",
+		Sizing:     gogui.FillFit,
+		Spacing:    gogui.SpacingSmall,
+		Padding:    gogui.PaddingNone,
+		SizeBorder: gogui.NoBorder,
+		VAlign:     gogui.VAlignMiddle,
+		Content:    children,
+	})
+}
+
+func retryLog(ctx gogui.EventCtx) {
+	app := gogui.State[App](ctx.Window)
+	app.logView.retry.Store(true)
+	requestRefresh(app.refresh)
 }
 
 // logActionsRow holds the two file actions under the viewer: Open (hand the log
@@ -317,7 +450,10 @@ func logRefreshRow(t gogui.Theme, app *App) gogui.View {
 		Content: []gogui.View{
 			gogui.Slider(gogui.SliderCfg{
 				ID: "gui:log:interval", Sizing: gogui.FitFit, Width: 220,
-				Min: 0, Max: 30, Step: 1, RoundValue: true,
+				A11YCfg: gogui.A11YCfg{A11YLabel: "Refresh interval"},
+				Min:     0,
+				Max:     30,
+				Step:    1, RoundValue: true,
 				Value: float32(sec), OnChange: setLogInterval,
 			}),
 			gogui.Text(gogui.TextCfg{
@@ -355,7 +491,9 @@ func (a *App) ensureLogDraft() {
 		}
 	}
 	a.log = logDraft{level: level, path: path}
+	a.logBase = a.log
 	a.logSeeded = true
+	a.logEdited = false
 }
 
 // syncLogViewer publishes the effective log path to the poller's tail reader.
@@ -420,18 +558,21 @@ func logIntervalLabel(sec int) (s string) {
 
 // setLogLevel stores the chosen level in the buffer.
 func setLogLevel(ctx gogui.EventCtx, vals []string) {
+	updateLogDraft(func(app *App) { app.log.level = first(vals) }, ctx)
+}
+
+func updateLogDraft(mutate func(*App), ctx gogui.EventCtx) {
 	app := gogui.State[App](ctx.Window)
-	app.log.level = first(vals)
+	mutate(app)
 	app.logSeeded = true
+	app.logPending = false
+	app.logEdited = app.log != app.logBase
 	ctx.Window.InvalidateLayout()
 }
 
 // setLogPathText stores the typed path in the buffer.
 func setLogPathText(ctx gogui.EventCtx, text string) {
-	app := gogui.State[App](ctx.Window)
-	app.log.path = text
-	app.logSeeded = true
-	ctx.Window.InvalidateLayout()
+	updateLogDraft(func(app *App) { app.log.path = text }, ctx)
 }
 
 // setLogInterval applies a slider change.  0 stores Disabled, which the poller
@@ -474,10 +615,7 @@ func browseLogPath(ctx gogui.EventCtx) {
 
 // setLogPath stores a path chosen from the native picker.
 func setLogPath(w *gogui.Window, path string) {
-	app := gogui.State[App](w)
-	app.log.path = path
-	app.logSeeded = true
-	w.InvalidateLayout()
+	updateLogDraft(func(app *App) { app.log.path = path }, gogui.EventCtx{Window: w})
 }
 
 // runOpenLog opens the effective log file with the OS default handler.  A

@@ -278,9 +278,8 @@ func TestRulesPageOmitsResolverIDHint(t *testing.T) {
 	})
 }
 
-// TestLoggingLevelLabelNotDuplicated proves the Level group prints its label
-// once — the fieldGroup header only — matching the File group, which has no
-// inner label.
+// TestLoggingLevelLabelNotDuplicated proves the Level select carries the only
+// visible "Level" label on the card.
 func TestLoggingLevelLabelNotDuplicated(t *testing.T) {
 	app := loggingApp()
 	w := newSettingsWindow(t, app)
