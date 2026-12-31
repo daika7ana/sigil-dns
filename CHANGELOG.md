@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.3] - 2026-12-31
+
+### Fixed
+- Protection stays enabled during upstream outages: an offline boot or internet outage now warns and marks health degraded instead of failing service start or auto-disabling after repeated failed health probes. Only a broken local listener aborts or auto-disables, and the live health status clears once the upstream recovers.
+- The Status page keeps the header Start/Stop protection button visible (disabled while the action runs) instead of hiding it mid-action.
+- The Status page no longer shows a duplicate pause control in the Filtering card, trailing periods on leak chips, or nav section captions.
+- The profile editor validates only visible fields (Custom URL for Custom profiles, cache size when caching is enabled), compares dirty state against the seeded baseline so reverting an edit clears it, keeps the attempted name in add/rename retry dialogs, and flattens per-domain rule rows with per-row accessibility labels.
+- The logging viewer distinguishes idle, missing-path, not-found, and watching states with an immediate retry; truncating the log to zero bytes clears the tail; Apply dirty state tracks the saved baseline and the pending-restart note clears on new edits or service start.
+- Toggle accessibility labels now read Enable or Disable according to the current state.
+
+### Changed
+- The Status hero keeps only Pause/Resume filtering; profile lifecycle lives in the header action and the Settings service card, and filtering moved into the profile editor.
+- The GUI uses a consistent design hierarchy (`DESIGN.md`) with page titles and uniform action vocabulary.
+
 ## [0.9.2] - 2026-12-12
 
 ### Security
