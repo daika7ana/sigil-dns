@@ -261,8 +261,10 @@ type Options struct {
 	OnDisable func()
 
 	// Health probes the running resolver (when interception is on).  Consecutive
-	// failures auto-disable like persistent drift: a bound but wedged resolver
-	// would otherwise be a silent system-wide outage reported as healthy.
+	// local-listener (stage-A) failures auto-disable like persistent drift: a
+	// bound but wedged resolver would otherwise be a silent system-wide outage
+	// reported as healthy.  Upstream-only outages are non-fatal and must return
+	// nil so interception and filtering stay enabled when the internet is down.
 	Health func(ctx context.Context) error
 }
 

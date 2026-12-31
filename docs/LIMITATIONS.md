@@ -169,12 +169,14 @@ start the service again. If the auto-disable itself fails, the service keeps
 running with its resolver up and retries, because stopping would leave DNS
 pointed at a dead port.
 
-The same loop probes resolver health after enable. If the listener is bound but
-stops answering (a wedged resolver or a dead upstream), 3 consecutive failed
-checks take that same fail-closed path instead of leaving the machine pointed at
-a dead DNS port; a healthy check resets the count. The probe runs on the 45 s
-reconcile tick, so detection takes a little over two minutes. A resolver that is
-slow but still answers within the probe timeout is not considered unhealthy.
+The same loop probes resolver health after enable. If the local loopback
+listener stops answering (a wedged or hijacked resolver, stage A), 3 consecutive
+failed checks take that same fail-closed path instead of leaving the machine
+pointed at a dead DNS port; a healthy check resets the count. An unreachable
+upstream while our local listener is healthy (stage B, e.g. when the internet
+goes down) logs a warning and marks status as degraded ("Needs attention")
+without disabling interception or stopping the service, and automatically clears
+once connectivity returns. The probe runs on the 45 s reconcile tick.
 
 ## Port 53 and ICS
 
@@ -203,8 +205,8 @@ Network inspection software (host firewalls, IPS/DPI, some EDR suites) may:
 
 DoQ needs UDP/853 and is the most likely to be blocked on restrictive networks;
 fall back to DoT or DoH if an upstream reports unhealthy. If every upstream
-fails, the two-stage health check fails (after a short retry) and `enable`
-aborts, leaving DNS untouched.
+fails, stage B of the health check fails (after a short retry), logs a warning,
+and marks status degraded while keeping interception enabled.
 
 Unsigned builds get extra scrutiny from these products: an unknown binary that
 installs a LocalSystem service and rewrites NRPT rules matches several

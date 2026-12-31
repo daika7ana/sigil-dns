@@ -929,7 +929,8 @@ func TestRestoreClearsLeak(t *testing.T) {
 }
 
 // TestHealth: the post-enable probe reports ErrNotRunning without a resolver,
-// nil for a healthy one, and the check detail on failure.
+// nil for a healthy one or an upstream-only outage (while updating live Status
+// health), and the check detail when stage A fails (local listener not ours).
 func TestHealth(t *testing.T) {
 	env := newTestEnv(t)
 	env.lc.healthRetryWindow = 0 // a deliberate failure must not sleep out the boot-retry window
@@ -947,11 +948,44 @@ func TestHealth(t *testing.T) {
 		t.Fatalf("Health: %v", err)
 	}
 
+	// Stage B failure (upstream unreachable while our listener answers): must
+	// not return an error so the drift loop keeps protection enabled, and must
+	// update the live health reported by Status.
 	env.lc.checkHealth = func(context.Context, health.Target) health.Result {
-		return health.Result{OK: false, Detail: "upstream timeout"}
+		return health.Result{OK: false, Ours: true, IPv4: false, IPv6: false, Detail: "upstream timeout"}
 	}
-	if err := env.lc.Health(ctx); err == nil || !strings.Contains(err.Error(), "upstream timeout") {
-		t.Fatalf("Health err = %v, want the check detail", err)
+	if err := env.lc.Health(ctx); err != nil {
+		t.Fatalf("Health on upstream-only failure err = %v, want nil", err)
+	}
+	st, err := env.lc.Status()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.Health == nil || !st.Health.Ours || st.Health.IPv4 || st.Health.Detail != "upstream timeout" {
+		t.Fatalf("Status.Health = %+v, want Ours=true IPv4=false detail=upstream timeout", st.Health)
+	}
+
+	// Recovery: once upstream answers again, live Status health clears.
+	env.lc.checkHealth = func(context.Context, health.Target) health.Result {
+		return health.Result{OK: true, Ours: true, IPv4: true, IPv6: true, Detail: "ok"}
+	}
+	if err := env.lc.Health(ctx); err != nil {
+		t.Fatalf("Health after recovery: %v", err)
+	}
+	st, err = env.lc.Status()
+	if err != nil {
+		t.Fatalf("Status after recovery: %v", err)
+	}
+	if st.Health == nil || !st.Health.Ours || !st.Health.IPv4 || !st.Health.IPv6 || st.Health.Detail != "ok" {
+		t.Fatalf("Status.Health after recovery = %+v, want healthy ok", st.Health)
+	}
+
+	// Stage A failure (local listener wedged or foreign): still returns error.
+	env.lc.checkHealth = func(context.Context, health.Target) health.Result {
+		return health.Result{OK: false, Ours: false, Detail: "stage A 127.0.0.1:53: not ours"}
+	}
+	if err := env.lc.Health(ctx); err == nil || !strings.Contains(err.Error(), "not ours") {
+		t.Fatalf("Health on stage-A failure err = %v, want the check detail", err)
 	}
 }
 
@@ -1165,8 +1199,9 @@ func TestEnableDoesNotRetryForeignListener(t *testing.T) {
 	}
 }
 
-// TestEnableHealthRetryWindowExpires: with no retry budget, a permanently
-// unready upstream gets one attempt and the enable fails.
+// TestEnableHealthRetryWindowExpires: when the retry budget expires with our
+// listener answering (stage A OK) and only the upstream unreachable (offline
+// boot), Enable warns and proceeds so interception and filtering stay active.
 func TestEnableHealthRetryWindowExpires(t *testing.T) {
 	env := newTestEnv(t)
 	env.lc.healthRetryWindow = 0
@@ -1179,14 +1214,20 @@ func TestEnableHealthRetryWindowExpires(t *testing.T) {
 		return health.Result{OK: false, Ours: true, Detail: "upstream unreachable"}
 	}
 
-	err := env.lc.Enable(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "health check failed") {
-		t.Fatalf("Enable err = %v, want a health-check failure", err)
+	if err := env.lc.Enable(context.Background()); err != nil {
+		t.Fatalf("Enable err = %v, want nil on upstream-only failure", err)
 	}
 	if calls != 1 {
 		t.Fatalf("health checks = %d, want 1", calls)
 	}
-	if env.ic.enabled != 0 {
-		t.Fatalf("intercept enabled = %d, want 0", env.ic.enabled)
+	if env.ic.enabled != 1 {
+		t.Fatalf("intercept enabled = %d, want 1", env.ic.enabled)
+	}
+	st, err := env.lc.Status()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.Health == nil || !st.Health.Ours || st.Health.IPv4 || st.Health.Detail != "upstream unreachable" {
+		t.Fatalf("Status.Health = %+v, want Ours=true IPv4=false detail=upstream unreachable", st.Health)
 	}
 }
